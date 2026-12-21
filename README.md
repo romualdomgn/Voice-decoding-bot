@@ -1,0 +1,113 @@
+# Voice Decoding Bot (`voice_decoding_bot`)
+
+Гибридный Telegram-бот на Python 3.12 (`aiogram 3`, `Telethon`, `httpx`, `ffmpeg`, `SQLite WAL`) для расшифровки голосовых сообщений (`voice`), аудиофайлов (`audio`), видео-«кружочков» (`video_note`) и **обычных видео (`video`, включая файлы тяжелее 20 МБ до 2 ГБ)** через **Gemini 3.5 Transcribe** (по умолчанию) с автоматическим резервированием через **резервный API-ключ (`GEMINI_API_KEY_RESERVE`)**, переходом на **`Gemini Flash-Lite`** и встроенным переводчиком.
+
+## Возможности
+
+- **Гибридный движок с резервным API-ключом:**
+  - `🎙️ Transcribe 3.5 (Smart)` *(по умолчанию для новых пользователей)* — специализированная ASR-модель `gemini-3.5-transcribe` (Interactions API): высокая точность на русском и смешанной речи, автоматическое удаление слов-паразитов и оговорок, поддержка словаря терминов (`/vocab`).
+  - `📝 Transcribe 3.5 (Дословно)` — дословная расшифровка (`verbatim`) со словарём терминов.
+  - `👥 Transcribe 3.5 (По спикерам)` — дословная расшифровка с диаризацией (`diarization_mode="speaker"`) и форматированием диалога по репликам.
+  - `⚡ Flash-Lite` — быстрая и экономичная расшифровка через `generateContent` (автоцепочки `auto_lite` / `auto`, фильтрация только линейки Flash/Flash-Lite без топовых `pro`/`ultra`/`Gemini 4` и графических моделей `image`/`nano-banana`, cooldown проблемных моделей).
+  - `📋 Flash-Lite + Саммари` — краткое резюме и полная расшифровка в одном запросе.
+- **Поддержка обычных видео (`video`) и файлов тяжелее 20 МБ (до 2 ГБ) через Telethon + `ffmpeg`:**
+  - Файлы до 20 МБ скачиваются через стандартный Telegram Bot API (`aiogram`).
+  - Файлы тяжелее 20 МБ (при заданных `TELEGRAM_API_ID` и `TELEGRAM_API_HASH`) автоматически скачиваются по MTProto (`Telethon`, авторизация строго по `TELEGRAM_BOT_TOKEN` без доступа к личному аккаунту) напрямую во временный файл на диске **максимальными чанками по 512 КБ в 4 параллельных потока** (`MTPROTO_DOWNLOAD_WORKERS`, с откатом на 1 поток 512 КБ и живым прогрессом в `StatusTracker`). В логах `journalctl` фиксируется реальная скорость загрузки (МБ/с) и активность C-ускорения `cryptg`.
+  - `ffmpeg` сразу извлекает с диска лёгкую аудиодорожку (WAV 16 кГц mono до ~7,5 мин; MP3 64 кбит/с до ~38 мин; OGG Opus 24/16 кбит/с для записей свыше часа), после чего исходное тяжёлое видео мгновенно удаляется, не нагружая оперативную память VPS.
+- **Перевод расшифрованного текста и раздел `/settings` (кнопка `🌐 Настройки` / `🌐 Settings`):**
+  - **По умолчанию:** язык бота — **Русский**, язык перевода — **Русский**.
+  - **Язык интерфейса бота (2):** `🇷🇺 Русский` и `🇬🇧 English` — переключаются сообщения, кнопки, нижняя клавиатура, меню команд `/` и статусы обработки.
+  - **Язык перевода (9):** `Русский`, `English`, `Deutsch`, `Italiano`, `Español`, `Português`, `हिन्दी (Hindi)`, `中文 (Chinese)`, `日本語 (Japanese)` — задаётся независимо от языка интерфейса.
+  - **Автоопределение языка расшифровки:** после каждой транскрибации бот определяет язык получившегося текста (быстрая эвристика + при неоднозначной латинице уточнение через Flash-Lite). Если язык текста отличается от языка перевода, под ответом появляется кнопка перевода **на самом языке перевода** (например, `🌐 Перевести на русский язык`, `🌐 Translate into English`).
+- **Автоматическое резервирование API-ключа (`GEMINI_API_KEY_RESERVE`):**
+  - При `HTTP 429` (лимит), ошибке ключа (`401`/`403`), `5xx` или таймауте на основном ключе `GEMINI_API_KEY` бот ставит связку `(ключ, модель)` на cooldown и мгновенно повторяет запрос через `GEMINI_API_KEY_RESERVE`.
+  - Если `gemini-3.5-transcribe` недоступна на обоих ключах, срабатывает автоматический переход на цепочку `Gemini Flash-Lite`.
+- **Управление пользователями из Telegram (`/users`, только для админа):**
+  - Базовые списки задаются в `.env` (`ADMIN_TELEGRAM_ID`, `USER_TELEGRAM_ID`).
+  - Кнопка `➕ Добавить пользователя по ID` добавляет пользователя и выводит его номер (`№`), Telegram ID и имя; кнопка `🗑️ Удалить пользователя` запрашивает порядковый номер (например, `5` или `№5`).
+  - После удаления доступна кнопка `↩️ Отменить удаление` (в сообщении об удалении и в `/users` в течение 24 часов), восстанавливающая пользователя на его прежнюю позицию.
+  - Кнопка `📊 Статистика` (`/users stats`) показывает рейтинг пользователей по убыванию общего числа транскрибаций (`аудио + видео`).
+- **Редактирование словаря терминов из Telegram (`/vocab`, только для админа):**
+  - Начальный список `CUSTOM_VOCABULARY` из `.env` однократно импортируется в SQLite при первом запуске; далее словарь редактируется прямо из Telegram (`/vocab add`, `/vocab del`, `/vocab export` в `vocabulary.txt`, `/vocab clear`).
+- **Чистый и беззвучный вывод:** все исходящие сообщения и файлы бота отправляются с `disable_notification=True` через сессионный `silent_notification_middleware` (`network.py`) и `DefaultBotProperties(disable_notification=True)`, без технической приписки модели внизу текста.
+- **Заглушка и заявки на доступ:** посторонние пользователи получают заглушку со своим Telegram ID, а админу приходит карточка с кнопками `✅ Одобрить доступ` / `❌ Отклонить`. После удаления пользователя история заявки сбрасывается, поэтому при повторной попытке входа админ снова получает запрос.
+- **Защита секретов в логах (`journalctl`):** `SecretRedactingFormatter` (`log_security.py`) маскирует Telegram-токены, `TELEGRAM_API_HASH`, `GEMINI_API_KEY`, `GEMINI_API_KEY_RESERVE`, заголовки `x-goog-api-key` и пароли прокси в обычных логах и traceback; секретные поля `Config` скрыты через `repr=False`.
+- **Ролевой `/status`:** обычные пользователи видят только блок `📈 Статистика транскрибаций` (всего, аудио, видео и «кружочки», количество пользователей бота); администраторы дополнительно видят `📊 Статус бота` и `🔐 Админ-инфо` (включая статус резервного ключа и MTProto >20 МБ).
+- **Стабильный сетевой стек:** принудительный IPv4 (`socket.AF_INET`), DNS-кэш 300 с, Keep-Alive 120 с и поддержка SOCKS5/HTTP прокси (`rdns=False` для локального Cloudflare WARP) как в `aiogram`, так и в `Telethon`.
+
+## Структура проекта
+
+```text
+/opt/voice_decoding_bot/
+├── .env.example
+├── .gitignore
+├── .dockerignore
+├── README.md
+├── requirements.txt
+├── config.py             # Загрузка .env, валидация ключей (Gemini + резервный + Telegram API ID/Hash)
+├── log_security.py       # Маскирование токенов, API-ключей, API_HASH и паролей прокси в логах и traceback
+├── network.py            # AiohttpSession (IPv4, DNS cache, Keep-Alive, SOCKS5 rdns=False, silent middleware)
+├── mtproto_downloader.py # Ленивый Telethon-клиент для скачивания файлов >20 МБ (до 2 ГБ) + ffmpeg на диске
+├── audio_utils.py        # Извлечение аудио с диска/памяти через ffmpeg (WAV 16 кГц -> MP3 64k -> OGG Opus)
+├── storage.py            # SQLite WAL (user_prefs, audio_jobs, user_stats, allowed_users, deleted_users_undo, access_requests, vocabulary, meta)
+├── model_registry.py     # Динамический список Flash/Flash-Lite моделей Gemini, auto_lite/auto, per-key cooldown
+├── gemini_client.py      # httpx REST-клиент: Primary/Reserve key failover, Transcribe 3.5, Flash-Lite, перевод
+├── i18n.py               # Локализация интерфейса (RU/EN, по умолчанию RU), 9 языков перевода и определение языка
+├── main.py               # aiogram 3: AccessMiddleware, StatusTracker, /start, /model, /settings, /status, /users, /vocab
+├── tests/
+│   └── test_bot.py       # Юнит-тесты
+└── deploy/
+    ├── voice-decoding-bot.service
+    └── install.sh
+```
+
+## Настройка `.env`
+
+Основные параметры:
+
+- `TELEGRAM_BOT_TOKEN` — токен от `@BotFather`.
+- `ADMIN_TELEGRAM_ID` — ID администратора (или несколько через запятую).
+- `USER_TELEGRAM_ID` — базовые ID разрешённых пользователей через запятую.
+- `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` — опциональные ключи с `https://my.telegram.org` (раздел *API development tools*) для скачивания больших видео/аудио тяжелее 20 МБ через Telethon MTProto.
+- `MAX_MTPROTO_DOWNLOAD_MB` — максимальный размер скачиваемого файла через MTProto (по умолчанию `2000`, т. е. 2 ГБ).
+- `MTPROTO_DOWNLOAD_WORKERS` — число параллельных 512 КБ потоков скачивания MTProto (по умолчанию `4`, допустимо от `1` до `8`).
+- `GEMINI_API_KEY` — основной ключ Google AI Studio.
+- `GEMINI_API_KEY_RESERVE` — опциональный резервный ключ из другого проекта Google Cloud.
+- `DEFAULT_ENGINE` — режим по умолчанию (`transcribe_smart`, `transcribe_verbatim`, `transcribe_diarize`, `flash_lite`, `flash_summary`).
+- `GEMINI_MODELS` — `auto_lite` (по умолчанию), `auto` или конкретная модель Flash/Lite.
+- `CUSTOM_VOCABULARY` — начальный словарь терминов через запятую (импортируется в SQLite при первом запуске).
+- `TELEGRAM_PROXY` / `GEMINI_PROXY` — опциональный SOCKS5/HTTP прокси (например, `socks5://127.0.0.1:49000` для Cloudflare WARP).
+
+> **Ускорение скачивания больших видео (опционально):** при желании можно дополнительно установить `./venv/bin/pip install cryptg` — тогда расшифровка MTProto-потока в Telethon будет выполняться на C вместо Python.
+
+## Установка и обновление на Ubuntu VPS (`/opt/voice_decoding_bot`)
+
+### Первичная установка
+
+```bash
+sudo mkdir -p /opt/voice_decoding_bot
+sudo unzip -o /opt/voice_decoding_bot/voice_decoding_bot.zip -d /opt/voice_decoding_bot
+cd /opt/voice_decoding_bot
+sudo bash deploy/install.sh
+sudo nano /opt/voice_decoding_bot/.env
+```
+
+### Обновление существующего бота
+
+```bash
+cd /opt/voice_decoding_bot
+unzip -o /opt/voice_decoding_bot/voice_decoding_bot.zip -d /opt/voice_decoding_bot
+rm -f /opt/voice_decoding_bot/voice_decoding_bot.zip
+
+# Установить новые зависимости (telethon, python-socks)
+./venv/bin/pip install -r requirements.txt
+
+# Проверить синтаксис и прогнать юнит-тесты
+./venv/bin/python -m py_compile i18n.py log_security.py config.py network.py audio_utils.py mtproto_downloader.py storage.py model_registry.py gemini_client.py main.py
+./venv/bin/python -m unittest discover -s tests -v
+
+# Перезапустить сервис и проверить логи
+systemctl restart voice-decoding-bot
+systemctl status voice-decoding-bot --no-pager
+journalctl -u voice-decoding-bot -n 30 --no-pager
+```

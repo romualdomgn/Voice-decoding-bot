@@ -1,0 +1,5 @@
+aiogram>=3.13.0
+aiohttp-socks>=0.9.0
+certifi>=2024.8.30
+httpx[socks]>=0.27.2
+python-dotenv>=1.0.1

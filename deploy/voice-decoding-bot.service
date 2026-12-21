@@ -1,0 +1,32 @@
+[Unit]
+Description=Telegram Hybrid Voice Decoding Bot (Gemini Flash-Lite + Transcribe 3.5)
+After=network-online.target warp-svc.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=voice_decoding_bot_user
+Group=voice_decoding_bot_user
+WorkingDirectory=/opt/voice_decoding_bot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/voice_decoding_bot/venv/bin/python /opt/voice_decoding_bot/main.py
+
+# Автоперезапуск при сбоях
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# Логирование в systemd-journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=voice-decoding-bot
+
+# Hardening (непривилегированный процесс, запись только в data/)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/voice_decoding_bot/data
+
+[Install]
+WantedBy=multi-user.target
