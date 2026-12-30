@@ -1245,15 +1245,39 @@ class TestAiogramComponents(unittest.TestCase):
         s_cbs = [b.callback_data for row in s_kb.inline_keyboard for b in row]
         self.assertEqual(s_cbs, ["set:ui_menu", "set:tr_menu"])
 
+        all_codes = ("ru", "en", "fr", "de", "it", "es", "pt", "hi", "zh", "ja")
+
         _, ui_kb = build_ui_lang_menu(prefs_en_ru)
         ui_cbs = [b.callback_data for row in ui_kb.inline_keyboard for b in row]
-        self.assertIn("set:ui:ru", ui_cbs)
-        self.assertIn("set:ui:en", ui_cbs)
+        for code in all_codes:
+            self.assertIn(f"set:ui:{code}", ui_cbs)
+        # 5 рядов по 2 языка + 1 ряд с кнопкой «Назад»
+        self.assertEqual(len(ui_kb.inline_keyboard), 6)
+        self.assertEqual(len(ui_kb.inline_keyboard[0]), 2)
 
         _, tr_kb = build_translate_lang_menu(prefs_en_ru)
         tr_cbs = [b.callback_data for row in tr_kb.inline_keyboard for b in row]
-        for code in ("ru", "en", "de", "it", "es", "pt", "hi", "zh", "ja"):
+        for code in all_codes:
             self.assertIn(f"set:tr:{code}", tr_cbs)
+
+        # Проверка французского интерфейса и динамических наборов кнопок клавиатуры
+        from main import (
+            ABOUT_BUTTON_TEXTS,
+            MANUAL_BUTTON_TEXTS,
+            MODEL_BUTTON_TEXTS,
+            SETTINGS_BUTTON_TEXTS,
+            STATUS_BUTTON_TEXTS,
+        )
+        kb_fr = build_main_keyboard("fr")
+        kb_fr_texts = [btn.text for row in kb_fr.keyboard for btn in row]
+        self.assertIn("⚙️ Modèle / Mode", kb_fr_texts)
+        self.assertIn("🌐 Paramètres", kb_fr_texts)
+        self.assertIn("📊 Statut", kb_fr_texts)
+        self.assertIn("⚙️ Modèle / Mode", MODEL_BUTTON_TEXTS)
+        self.assertIn("🌐 Paramètres", SETTINGS_BUTTON_TEXTS)
+        self.assertIn("📊 Statut", STATUS_BUTTON_TEXTS)
+        self.assertIn("📖 Manuel d’utilisation", MANUAL_BUTTON_TEXTS)
+        self.assertIn("ℹ️ À propos", ABOUT_BUTTON_TEXTS)
 
         # Нижняя клавиатура и меню /model на английском
         kb_en = build_main_keyboard("en")
@@ -1325,19 +1349,30 @@ class TestAiogramComponents(unittest.TestCase):
 
 class TestI18nAndTranslation(unittest.TestCase):
     def test_languages_catalog_and_native_button_labels(self) -> None:
+        import string
         from i18n import (
+            ENGINE_LABELS_BY_LANG,
+            STRINGS,
             TRANSLATE_LANGUAGES,
             UI_LANGUAGES,
+            normalize_ui_lang,
+            t,
             translate_button_label,
         )
 
-        self.assertEqual([u.code for u in UI_LANGUAGES], ["ru", "en"])
+        expected_codes = ["ru", "en", "fr", "de", "it", "es", "pt", "hi", "zh", "ja"]
+        self.assertEqual([u.code for u in UI_LANGUAGES], expected_codes)
+        self.assertEqual([tr.code for tr in TRANSLATE_LANGUAGES], expected_codes)
         self.assertEqual(
-            [tr.code for tr in TRANSLATE_LANGUAGES],
-            ["ru", "en", "de", "it", "es", "pt", "hi", "zh", "ja"],
+            [(u.code, u.label) for u in UI_LANGUAGES],
+            [(tr.code, tr.label) for tr in TRANSLATE_LANGUAGES],
         )
+        self.assertEqual(normalize_ui_lang("fr-FR"), "fr")
+        self.assertEqual(normalize_ui_lang("zh_CN"), "zh")
+
         self.assertEqual(translate_button_label("ru"), "🌐 Перевести на русский язык")
         self.assertEqual(translate_button_label("en"), "🌐 Translate into English")
+        self.assertEqual(translate_button_label("fr"), "🌐 Traduire en français")
         self.assertEqual(translate_button_label("de"), "🌐 Ins Deutsche übersetzen")
         self.assertEqual(translate_button_label("it"), "🌐 Traduci in italiano")
         self.assertEqual(translate_button_label("es"), "🌐 Traducir al español")
@@ -1345,6 +1380,32 @@ class TestI18nAndTranslation(unittest.TestCase):
         self.assertEqual(translate_button_label("hi"), "🌐 हिंदी में अनुवाद करें")
         self.assertEqual(translate_button_label("zh"), "🌐 翻译成中文")
         self.assertEqual(translate_button_label("ja"), "🌐 日本語に翻訳")
+
+        # Все 10 локалей содержат полный набор ключей, движков и совместимые плейсхолдеры
+        formatter = string.Formatter()
+        ru_keys = set(STRINGS["ru"].keys())
+        ru_engines = set(ENGINE_LABELS_BY_LANG["ru"].keys())
+        ru_fields = {
+            k: {fname for _, fname, _, _ in formatter.parse(v) if fname is not None}
+            for k, v in STRINGS["ru"].items()
+        }
+        for code in expected_codes:
+            self.assertEqual(set(STRINGS[code].keys()), ru_keys, f"Key mismatch for {code}")
+            self.assertEqual(set(ENGINE_LABELS_BY_LANG[code].keys()), ru_engines, f"Engine mismatch for {code}")
+            for key, expected_fields in ru_fields.items():
+                actual_fields = {
+                    fname for _, fname, _, _ in formatter.parse(STRINGS[code][key]) if fname is not None
+                }
+                self.assertEqual(actual_fields, expected_fields, f"Placeholder mismatch in {code}.{key}")
+            manual = t(code, "manual_text")
+            self.assertIn("YouTube", manual)
+            self.assertIn("TinyASR", manual)
+            self.assertNotIn("/users", manual)
+            self.assertNotIn("/vocab", manual)
+            about = t(code, "about_text_html", version_footer="Last update 30.12.2026, ver.1.7.17")
+            self.assertIn("https://github.com/romualdomgn/Voice-decoding-bot", about)
+            self.assertIn("https://t.me/litvinovroman", about)
+            self.assertIn("Last update 30.12.2026, ver.1.7.17", about)
 
     def test_heuristic_language_detection_and_llm_trigger(self) -> None:
         from i18n import detect_language_heuristic, needs_llm_language_check
@@ -1358,6 +1419,11 @@ class TestI18nAndTranslation(unittest.TestCase):
         )
         self.assertEqual((lang_en, conf_en), ("en", True))
         self.assertFalse(needs_llm_language_check("Hello world", "ru", "latin", False))
+
+        lang_fr, conf_fr = detect_language_heuristic(
+            "Bonjour, nous devons parler du projet demain matin, merci pour votre aide."
+        )
+        self.assertEqual((lang_fr, conf_fr), ("fr", True))
 
         lang_de, conf_de = detect_language_heuristic(
             "Hallo, ich habe eine Frage über das Projekt und wir müssen das heute machen."

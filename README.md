@@ -25,8 +25,8 @@
   - Под результатом доступны кнопки `📋 Саммари`, `🎬 Через Gemini (видео)` (для повторной расшифровки напрямую, если субтитры не устроили) и автоматическая кнопка перевода из `/settings`.
 - **Перевод расшифрованного текста и раздел `/settings` (кнопка `🌐 Настройки` / `🌐 Settings`):**
   - **По умолчанию:** язык бота — **Русский**, язык перевода — **Русский**.
-  - **Язык интерфейса бота (2):** `🇷🇺 Русский` и `🇬🇧 English` — переключаются сообщения, кнопки, нижняя клавиатура, меню команд `/` и статусы обработки.
-  - **Язык перевода (9):** `Русский`, `English`, `Deutsch`, `Italiano`, `Español`, `Português`, `हिन्दी (Hindi)`, `中文 (Chinese)`, `日本語 (Japanese)` — задаётся независимо от языка интерфейса.
+  - **Язык интерфейса бота (10):** `🇷🇺 Русский`, `🇬🇧 English`, `🇫🇷 Français`, `🇩🇪 Deutsch`, `🇮🇹 Italiano`, `🇪🇸 Español`, `🇵🇹 Português`, `🇮🇳 हिन्दी (Hindi)`, `🇨🇳 中文 (Chinese)`, `🇯🇵 日本語 (Japanese)` — переключаются все сообщения, кнопки, нижняя клавиатура, меню команд `/` и статусы обработки.
+  - **Язык перевода (10):** те же 10 языков (`Русский`, `English`, `Français`, `Deutsch`, `Italiano`, `Español`, `Português`, `हिन्दी (Hindi)`, `中文 (Chinese)`, `日本語 (Japanese)`) — задаётся независимо от языка интерфейса.
   - **Автоопределение языка расшифровки:** после каждой транскрибации бот определяет язык получившегося текста (быстрая эвристика + при неоднозначной латинице уточнение через Flash-Lite). Если язык текста отличается от языка перевода, под ответом появляется кнопка перевода **на самом языке перевода** (например, `🌐 Перевести на русский язык`, `🌐 Translate into English`).
 - **Автоматическое резервирование API-ключа (`GEMINI_API_KEY_RESERVE`):**
   - При `HTTP 429` (лимит), ошибке ключа (`401`/`403`), `5xx` или таймауте на основном ключе `GEMINI_API_KEY` бот ставит связку `(ключ, модель)` на cooldown и мгновенно повторяет запрос через `GEMINI_API_KEY_RESERVE`.
@@ -69,7 +69,8 @@
 ├── tinyasr/
 │   └── tinyasr_cli.c     # Исходник C-утилиты поверх libtinyasr.a (tinylid + tinypar + context biasing)
 ├── gemini_client.py      # httpx REST-клиент: Primary/Reserve key failover, Transcribe 3.5, Flash-Lite, вычитка текста, перевод
-├── i18n.py               # Локализация интерфейса (RU/EN, по умолчанию RU), 9 языков перевода и определение языка
+├── i18n.py               # Каталог 10 языков интерфейса/перевода (по умолчанию RU), базовые локали RU/EN и автоопределение языка
+├── i18n_locales.py       # Полные переводы интерфейса бота на 8 дополнительных языков (FR, DE, IT, ES, PT, HI, ZH, JA)
 ├── version_info.py       # Автоверсионирование (SHA-256 + mtime .py-файлов, data/.version_state.json)
 ├── main.py               # aiogram 3: AccessMiddleware, StatusTracker, /start, /model, /settings, /status, /manual, /about, /users, /vocab
 ├── tests/
@@ -127,7 +128,7 @@ rm -f /opt/voice_decoding_bot/voice_decoding_bot.zip
 ./venv/bin/pip install -r requirements.txt
 
 # Проверить синтаксис и прогнать юнит-тесты
-./venv/bin/python -m py_compile version_info.py youtube_utils.py i18n.py log_security.py config.py network.py audio_utils.py mtproto_downloader.py storage.py model_registry.py gemini_client.py tinyasr_client.py main.py
+./venv/bin/python -m py_compile version_info.py youtube_utils.py i18n_locales.py i18n.py log_security.py config.py network.py audio_utils.py mtproto_downloader.py storage.py model_registry.py gemini_client.py tinyasr_client.py main.py
 ./venv/bin/python -m unittest discover -s tests -v
 
 # Перезапустить сервис и проверить логи

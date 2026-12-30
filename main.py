@@ -72,13 +72,12 @@ ACCESS_REQUEST_COOLDOWN_SECONDS = 3600.0  # не спамим админу ча�
 
 ENGINE_LABELS: dict[str, str] = ENGINE_LABELS_BY_LANG["ru"]
 
-MODEL_BUTTON_TEXTS = frozenset({t("ru", "kb_model"), t("en", "kb_model")})
-STATUS_BUTTON_TEXTS = frozenset({t("ru", "kb_status"), t("en", "kb_status")})
-SETTINGS_BUTTON_TEXTS = frozenset({t("ru", "kb_settings"), t("en", "kb_settings")})
+MODEL_BUTTON_TEXTS = frozenset({t(u.code, "kb_model") for u in UI_LANGUAGES})
+STATUS_BUTTON_TEXTS = frozenset({t(u.code, "kb_status") for u in UI_LANGUAGES})
+SETTINGS_BUTTON_TEXTS = frozenset({t(u.code, "kb_settings") for u in UI_LANGUAGES})
 MANUAL_BUTTON_TEXTS = frozenset(
-    {
-        t("ru", "kb_manual"),
-        t("en", "kb_manual"),
+    {t(u.code, "kb_manual") for u in UI_LANGUAGES}
+    | {
         "📖 User's manual",
         "Руководство пользователя",
         "User’s manual",
@@ -86,9 +85,8 @@ MANUAL_BUTTON_TEXTS = frozenset(
     }
 )
 ABOUT_BUTTON_TEXTS = frozenset(
-    {
-        t("ru", "kb_about"),
-        t("en", "kb_about"),
+    {t(u.code, "kb_about") for u in UI_LANGUAGES}
+    | {
         "О приложении",
         "About app",
     }
@@ -476,16 +474,20 @@ def build_ui_lang_menu(prefs: UserPrefs) -> tuple[str, InlineKeyboardMarkup]:
     lang = normalize_ui_lang(prefs.ui_lang)
     text = t(lang, "settings_ui_menu_text", ui_lang=ui_lang_label(lang))
     rows: list[list[InlineKeyboardButton]] = []
+    pair: list[InlineKeyboardButton] = []
     for item in UI_LANGUAGES:
         mark = "✅ " if lang == item.code else ""
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=f"{mark}{item.label}",
-                    callback_data=f"set:ui:{item.code}",
-                )
-            ]
+        pair.append(
+            InlineKeyboardButton(
+                text=f"{mark}{item.label}",
+                callback_data=f"set:ui:{item.code}",
+            )
         )
+        if len(pair) == 2:
+            rows.append(pair)
+            pair = []
+    if pair:
+        rows.append(pair)
     rows.append([InlineKeyboardButton(text=t(lang, "back_btn"), callback_data="set:root")])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -547,7 +549,7 @@ def build_status_text(
         if prefs.engine.startswith("transcribe")
         else t(lang, "status_flash_label")
     )
-    cd_str = ", ".join(f"{k} ({v}s)" if lang == "en" else f"{k} ({v}с)" for k, v in cooldowns.items()) or t(lang, "none_word")
+    cd_str = ", ".join(f"{k} ({v}с)" if lang == "ru" else f"{k} ({v}s)" for k, v in cooldowns.items()) or t(lang, "none_word")
     reserve_str = (
         t(lang, "status_reserve_set")
         if config.gemini_api_key_reserve
@@ -557,10 +559,10 @@ def build_status_text(
         cryptg_val = t(lang, "yes_word") if is_cryptg_active() else t(lang, "no_word")
         mtproto_str = (
             f"{t(lang, 'status_reserve_set')} "
-            f"({config.mtproto_download_workers} workers, cryptg: {cryptg_val})"
-            if lang == "en"
-            else f"{t(lang, 'status_reserve_set')} "
             f"({config.mtproto_download_workers} пот., cryptg: {cryptg_val})"
+            if lang == "ru"
+            else f"{t(lang, 'status_reserve_set')} "
+            f"({config.mtproto_download_workers} workers, cryptg: {cryptg_val})"
         )
     else:
         mtproto_str = t(lang, "status_reserve_unset")

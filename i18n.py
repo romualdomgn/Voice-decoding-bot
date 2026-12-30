@@ -21,12 +21,6 @@ class TranslateLanguage:
     button_label: str
 
 
-UI_LANGUAGES: tuple[UiLanguage, ...] = (
-    UiLanguage(code="ru", label="🇷🇺 Русский"),
-    UiLanguage(code="en", label="🇬🇧 English"),
-)
-UI_LANG_MAP: dict[str, UiLanguage] = {item.code: item for item in UI_LANGUAGES}
-
 TRANSLATE_LANGUAGES: tuple[TranslateLanguage, ...] = (
     TranslateLanguage(
         code="ru",
@@ -39,6 +33,12 @@ TRANSLATE_LANGUAGES: tuple[TranslateLanguage, ...] = (
         label="🇬🇧 English",
         prompt_name="English",
         button_label="🌐 Translate into English",
+    ),
+    TranslateLanguage(
+        code="fr",
+        label="🇫🇷 Français",
+        prompt_name="French",
+        button_label="🌐 Traduire en français",
     ),
     TranslateLanguage(
         code="de",
@@ -84,15 +84,22 @@ TRANSLATE_LANGUAGES: tuple[TranslateLanguage, ...] = (
     ),
 )
 TRANSLATE_LANG_MAP: dict[str, TranslateLanguage] = {item.code: item for item in TRANSLATE_LANGUAGES}
-LATIN_TRANSLATE_LANGS = frozenset({"en", "de", "it", "es", "pt"})
+
+UI_LANGUAGES: tuple[UiLanguage, ...] = tuple(
+    UiLanguage(code=item.code, label=item.label) for item in TRANSLATE_LANGUAGES
+)
+UI_LANG_MAP: dict[str, UiLanguage] = {item.code: item for item in UI_LANGUAGES}
+
+LATIN_TRANSLATE_LANGS = frozenset({"en", "fr", "de", "it", "es", "pt"})
 
 
 def normalize_ui_lang(code: str | None) -> str:
     val = (code or "").strip().lower()
     if val in UI_LANG_MAP:
         return val
-    if val.startswith("en"):
-        return "en"
+    prefix = val.split("-", 1)[0].split("_", 1)[0]
+    if prefix in UI_LANG_MAP:
+        return prefix
     return DEFAULT_UI_LANG
 
 
@@ -440,8 +447,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "• перевести текст — кнопка появляется автоматически, если язык речи отличается от выбранного языка перевода.\n"
             "Кнопки активны в течение 7 дней.\n\n"
             "4. Язык бота и переводчик (/settings или «🌐 Настройки»)\n"
-            "• Язык интерфейса бота: Русский или English.\n"
-            "• Язык перевода: 9 языков (Русский, English, Deutsch, Italiano, Español, Português, हिन्दी, 中文, 日本語) — настраивается независимо от языка интерфейса.\n\n"
+            "• Язык интерфейса бота и язык перевода: 10 языков (Русский, English, Français, Deutsch, Italiano, Español, Português, हिन्दी, 中文, 日本語) — настраиваются независимо друг от друга.\n\n"
             "5. Статистика (/status или «📊 Статус»)\n"
             "Показывает общее количество расшифрованных аудио- и видеосообщений и число пользователей бота."
         ),
@@ -778,8 +784,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "• translate the text — the button appears automatically when the detected language differs from your translation language.\n"
             "Action buttons remain active for 7 days.\n\n"
             "4. Bot language & translator (/settings or «🌐 Settings»)\n"
-            "• Bot interface language: Русский or English.\n"
-            "• Translation language: 9 languages (Русский, English, Deutsch, Italiano, Español, Português, हिन्दी, 中文, 日本語) — set independently from the interface language.\n\n"
+            "• Bot interface language & translation language: 10 languages (Русский, English, Français, Deutsch, Italiano, Español, Português, हिन्दी, 中文, 日本語) — set independently from each other.\n\n"
             "5. Statistics (/status or «📊 Status»)\n"
             "Shows total transcribed audio and video messages and the total number of bot users."
         ),
@@ -825,15 +830,22 @@ STRINGS: dict[str, dict[str, str]] = {
 }
 
 
+from i18n_locales import EXTRA_ENGINE_LABELS_BY_LANG, EXTRA_STRINGS
+
+ENGINE_LABELS_BY_LANG.update(EXTRA_ENGINE_LABELS_BY_LANG)
+STRINGS.update(EXTRA_STRINGS)
+
+
 def t(lang: str, key: str, **kwargs: object) -> str:
     norm = normalize_ui_lang(lang)
-    template = STRINGS[norm].get(key) or STRINGS[DEFAULT_UI_LANG][key]
+    lang_map = STRINGS.get(norm) or STRINGS[DEFAULT_UI_LANG]
+    template = lang_map.get(key) or STRINGS["en"].get(key) or STRINGS[DEFAULT_UI_LANG][key]
     return template.format(**kwargs) if kwargs else template
 
 
 # --- Определение языка расшифрованного текста ---
 
-_SPEAKER_LINE_RE = re.compile(r"^(?:Спикер|Speaker)\s+\d+\s*:\s*$", re.IGNORECASE | re.MULTILINE)
+_SPEAKER_LINE_RE = re.compile(r"^(?:Спикер|Speaker|Intervenant|Sprecher|Relatore|Hablante|Falante|वक्ता|说话人|話者)\s+\d+\s*:\s*$", re.IGNORECASE | re.MULTILINE)
 _WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿŒœß]+")
 _UKRAINIAN_CHARS = frozenset("іїєґІЇЄҐ")
 
@@ -957,6 +969,10 @@ def detect_language_heuristic(text: str) -> tuple[str | None, bool]:
             scores["es"] += 3
         if "ã" in lower_text or "õ" in lower_text:
             scores["pt"] += 3
+        if "œ" in lower_text:
+            scores["fr"] += 3
+        if any(ch in lower_text for ch in ("ê", "è", "ù")):
+            scores["fr"] += 1
 
         for w in words:
             for lang, sw in _LATIN_STOPWORDS.items():

@@ -461,7 +461,7 @@ class GeminiHybridClient:
         ui_lang: str = "ru",
     ) -> TranscriptionResult:
         if mode == "diarize":
-            prompt = PROMPT_TRANSCRIBE_DIARIZE_EN if ui_lang == "en" else PROMPT_TRANSCRIBE_DIARIZE
+            prompt = PROMPT_TRANSCRIBE_DIARIZE if ui_lang == "ru" else PROMPT_TRANSCRIBE_DIARIZE_EN
         elif mode == "verbatim":
             prompt = PROMPT_TRANSCRIBE_VERBATIM
         else:
