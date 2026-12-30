@@ -60,7 +60,9 @@ from version_info import AppVersion, STATE_FILENAME, resolve_app_version
 from youtube_utils import (
     build_youtube_txt_payload,
     extract_youtube_url,
+    fetch_youtube_metadata_async,
     fetch_youtube_transcript_async,
+    format_youtube_filename_stem,
 )
 
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
@@ -2395,11 +2397,23 @@ def create_router(
                 if job.mime_type.startswith("video/youtube:")
                 else None
             )
+            source_title = job.source_title
+            if not source_title and job.mime_type.startswith("video/youtube"):
+                yt_match = extract_youtube_url(job.file_id)
+                if yt_match is not None:
+                    meta = await fetch_youtube_metadata_async(
+                        yt_match[0],
+                        proxy_url=config.gemini_proxy,
+                    )
+                    source_title = format_youtube_filename_stem(meta.channel_name, meta.title) or None
+                    if source_title:
+                        storage.update_job_source_title(job_id, source_title)
             filename, payload = build_youtube_txt_payload(
                 text=job.last_text,
                 source_url=job.file_id,
                 lang_suffix=lang_suffix,
                 fallback_id=f"transcript_{job.job_id}",
+                source_title=source_title,
             )
             doc = BufferedInputFile(payload, filename=filename)
             try:
@@ -2457,6 +2471,7 @@ def create_router(
                         file_size=0,
                         chat_id=callback.message.chat.id,
                         message_id=callback.message.message_id,
+                        source_title=job.source_title,
                     )
                     reply_kb = build_result_actions(
                         tr_job_id,
@@ -2590,11 +2605,18 @@ def create_router(
 
         try:
             await tracker.emit(t(lang, "yt_fetching_subtitles"))
-            yt_sub = await fetch_youtube_transcript_async(
-                video_id=video_id,
-                proxy_url=config.gemini_proxy,
-                preferred_langs=(prefs.translate_lang, lang, "ru", "en"),
+            yt_sub, yt_meta = await asyncio.gather(
+                fetch_youtube_transcript_async(
+                    video_id=video_id,
+                    proxy_url=config.gemini_proxy,
+                    preferred_langs=(prefs.translate_lang, lang, "ru", "en"),
+                ),
+                fetch_youtube_metadata_async(
+                    video_id=video_id,
+                    proxy_url=config.gemini_proxy,
+                ),
             )
+            source_title = format_youtube_filename_stem(yt_meta.channel_name, yt_meta.title) or None
 
             if yt_sub.text:
                 logger.info(
@@ -2638,6 +2660,7 @@ def create_router(
                 file_size=0,
                 chat_id=message.chat.id,
                 message_id=message.message_id,
+                source_title=source_title,
             )
             storage.increment_transcription_stat(
                 is_video_note=True,

@@ -409,7 +409,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "act_diarize_btn": "👥 По спикерам",
         "act_summary_btn": "📋 Саммари",
         "act_yt_direct_btn": "🎬 Через Gemini (видео)",
-        "act_yt_txt_btn": "📄 Скачать текст в файле txt",
+        "act_yt_txt_btn": "📄 Скачать текст как .txt файл",
         "yt_txt_caption": "📄 Текст расшифровки ({chars} симв.)",
         "yt_txt_sent_toast": "Файл .txt отправлен",
         "reprocess_no_text_export": "Нет сохранённого текста для выгрузки в файл.",
@@ -448,7 +448,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "• перерасшифровать запись другим движком (⚡ Flash-Lite / 🎙️ Transcribe Smart) или видео YouTube напрямую через Gemini (🎬 Через Gemini (видео));\n"
             "• разбить текст по спикерам (👥 По спикерам);\n"
             "• получить краткое резюме (📋 Саммари);\n"
-            "• скачать расшифровку видео YouTube единым файлом .txt (📄 Скачать текст в файле txt) — удобно для длинных подкастов, пересылки и анализа в LLM;\n"
+            "• скачать расшифровку видео YouTube единым файлом .txt (📄 Скачать текст как .txt файл) — удобно для длинных подкастов, пересылки и анализа в LLM;\n"
             "• перевести текст — кнопка появляется автоматически, если язык речи отличается от выбранного языка перевода.\n"
             "Кнопки активны в течение 7 дней.\n\n"
             "4. Язык бота и переводчик (/settings или «🌐 Настройки»)\n"
@@ -751,7 +751,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "act_diarize_btn": "👥 By speakers",
         "act_summary_btn": "📋 Summary",
         "act_yt_direct_btn": "🎬 Direct Gemini",
-        "act_yt_txt_btn": "📄 Download text as .txt",
+        "act_yt_txt_btn": "📄 Download text as .txt file",
         "yt_txt_caption": "📄 Transcript text ({chars} chars)",
         "yt_txt_sent_toast": ".txt file sent",
         "reprocess_no_text_export": "No saved transcript text to export.",
@@ -790,7 +790,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "• re-transcribe using another engine (⚡ Flash-Lite / 🎙️ Transcribe Smart) or re-transcribe a YouTube video directly via Gemini (🎬 Direct Gemini);\n"
             "• split by speakers (👥 By speakers);\n"
             "• generate a concise summary (📋 Summary);\n"
-            "• download a YouTube transcript as a single .txt file (📄 Download text as .txt) — handy for long podcasts, sharing, or feeding into an LLM;\n"
+            "• download a YouTube transcript as a single .txt file (📄 Download text as .txt file) — handy for long podcasts, sharing, or feeding into an LLM;\n"
             "• translate the text — the button appears automatically when the detected language differs from your translation language.\n"
             "Action buttons remain active for 7 days.\n\n"
             "4. Bot language & translator (/settings or «🌐 Settings»)\n"

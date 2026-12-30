@@ -2147,27 +2147,76 @@ class TestYouTubeSupport(unittest.TestCase):
 
             asyncio.run(_run())
 
-    def test_build_youtube_txt_payload(self) -> None:
-        from youtube_utils import build_youtube_txt_payload
+    def test_build_youtube_txt_payload_and_smart_filename(self) -> None:
+        from youtube_utils import (
+            MAX_FILENAME_STEM_BYTES,
+            MAX_FILENAME_STEM_CHARS,
+            build_youtube_txt_payload,
+            format_youtube_filename_stem,
+        )
 
-        fname, data = build_youtube_txt_payload(
+        # 1. Штатное имя «Имя канала - Название видео.txt»
+        fname_named, data_named = build_youtube_txt_payload(
             text="  Привет, это расшифровка подкаста.  ",
             source_url="https://youtu.be/4YmUbW73Taw?si=abc",
+            channel_name="Теплица социальных технологий",
+            video_title="Ente Auth - надёжная двухфакторная аутентификация",
         )
-        self.assertEqual(fname, "youtube_4YmUbW73Taw.txt")
-        decoded = data.decode("utf-8")
         self.assertEqual(
-            decoded,
+            fname_named,
+            "Теплица социальных технологий - Ente Auth надёжная двухфакторная аутентификация.txt",
+        )
+        self.assertEqual(
+            data_named.decode("utf-8"),
             "https://www.youtube.com/watch?v=4YmUbW73Taw\n\nПривет, это расшифровка подкаста.\n",
         )
 
+        # 2. Спецсимволы, эмодзи, хэштеги (сохраняем Python 3.12 и Wi-Fi, убираем запрещённые символы)
+        clean_special = format_youtube_filename_stem(
+            channel_name='AI / Tech 🔥 | Official',
+            video_title='Python 3.12 & Wi-Fi: Full Guide? (2026) #ai #shorts',
+        )
+        self.assertEqual(clean_special, "AI Tech Official - Python 3.12 Wi-Fi Full Guide 2026")
+        for forbidden in '<>:"/\\|?*!#🔥':
+            self.assertNotIn(forbidden, clean_special)
+
+        # 3. Слишком длинные имя канала и название -> краткое, по границам слов, в пределах лимитов
+        long_stem = format_youtube_filename_stem(
+            channel_name="Very Long Technology & Engineering Channel Name Exceeding Normal Limits",
+            video_title="How to build and deploy a production distributed system from scratch with full observability and zero downtime",
+        )
+        self.assertIn(" - ", long_stem)
+        self.assertLessEqual(len(long_stem), MAX_FILENAME_STEM_CHARS)
+        self.assertLessEqual(len(long_stem.encode("utf-8")), MAX_FILENAME_STEM_BYTES)
+        self.assertFalse(long_stem.endswith(" ") or long_stem.endswith("-"))
+
+        # 4. Зарезервированное имя Windows (CON / NUL) защищено префиксом
+        self.assertEqual(format_youtube_filename_stem(channel_name="", video_title="CON"), "yt_CON")
+        self.assertEqual(format_youtube_filename_stem(channel_name="", video_title="nul."), "yt_nul")
+
+        # 5. Переведённая версия получает суффикс языка и сохраняет source_title
         fname_tr, data_tr = build_youtube_txt_payload(
             text="Translated podcast text.",
             source_url="https://www.youtube.com/watch?v=4YmUbW73Taw",
             lang_suffix="ru",
+            source_title="Lex Fridman - AI Podcast 400",
         )
-        self.assertEqual(fname_tr, "youtube_4YmUbW73Taw_ru.txt")
+        self.assertEqual(fname_tr, "Lex Fridman - AI Podcast 400_ru.txt")
         self.assertIn("Translated podcast text.", data_tr.decode("utf-8"))
+
+        # 6. Откат на youtube_<video_id>.txt при отсутствии метаданных
+        fname_fallback, _ = build_youtube_txt_payload(
+            text="No metadata fallback",
+            source_url="https://youtu.be/VcAaXBJy6iw",
+        )
+        self.assertEqual(fname_fallback, "youtube_VcAaXBJy6iw.txt")
+
+        # 7. CJK UTF-8 лимит байтов (< 255 байт на ext4/APFS)
+        cjk_stem = format_youtube_filename_stem(
+            channel_name="人工智能频道" * 10,
+            video_title="深度学习与大语言模型实战教程" * 10,
+        )
+        self.assertLessEqual(len(cjk_stem.encode("utf-8")), MAX_FILENAME_STEM_BYTES)
 
         fname_fb, data_fb = build_youtube_txt_payload(
             text="Plain text",
@@ -2176,6 +2225,99 @@ class TestYouTubeSupport(unittest.TestCase):
         )
         self.assertEqual(fname_fb, "transcript_abc.txt")
         self.assertEqual(data_fb.decode("utf-8"), "Plain text\n")
+
+    def test_fetch_youtube_metadata_oembed_and_html_fallback(self) -> None:
+        try:
+            import httpx
+        except ImportError:
+            self.skipTest("httpx not installed")
+
+        from youtube_utils import fetch_youtube_metadata_async
+
+        # 1. Успешный oEmbed
+        def handler_oembed(request: httpx.Request) -> httpx.Response:
+            if "/oembed" in str(request.url):
+                return httpx.Response(
+                    200,
+                    json={
+                        "author_name": "Veritasium",
+                        "title": "The Fastest Maze-Solving Competition On Earth",
+                    },
+                )
+            return httpx.Response(404)
+
+        async def _run_oembed() -> None:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler_oembed)) as client:
+                meta = await fetch_youtube_metadata_async("VcAaXBJy6iw", http_client=client)
+            self.assertEqual(meta.channel_name, "Veritasium")
+            self.assertEqual(meta.title, "The Fastest Maze-Solving Competition On Earth")
+
+        asyncio.run(_run_oembed())
+
+        # 2. oEmbed вернул 401 (запрещён embed) -> откат на HTML watch-страницу
+        def handler_html(request: httpx.Request) -> httpx.Response:
+            if "/oembed" in str(request.url):
+                return httpx.Response(401)
+            return httpx.Response(
+                200,
+                text=(
+                    '<html><head><meta property="og:title" content="Test &amp; Demo: Video"></head>'
+                    '<body><script>var x={"ownerChannelName":"My \\u041a\\u0430\\u043d\\u0430\\u043b"};</script></body></html>'
+                ),
+            )
+
+        async def _run_html() -> None:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler_html)) as client:
+                meta = await fetch_youtube_metadata_async("VcAaXBJy6iw", http_client=client)
+            self.assertEqual(meta.channel_name, "My Канал")
+            self.assertEqual(meta.title, "Test & Demo: Video")
+
+        asyncio.run(_run_html())
+
+    def test_storage_audio_jobs_source_title_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy_no_title.db"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE audio_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    file_id TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    is_video_note INTEGER NOT NULL,
+                    duration_sec INTEGER,
+                    last_text TEXT,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    chat_id INTEGER,
+                    message_id INTEGER,
+                    created_at REAL NOT NULL
+                );
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            db = Storage(db_path)
+            jid = db.create_audio_job(
+                user_id=7,
+                file_id="https://www.youtube.com/watch?v=VcAaXBJy6iw",
+                mime_type="video/youtube",
+                is_video_note=True,
+                duration_sec=None,
+                last_text="Transcript body",
+                source_title="Channel - Video Title",
+            )
+            job = db.get_audio_job(jid)
+            self.assertIsNotNone(job)
+            assert job is not None
+            self.assertEqual(job.source_title, "Channel - Video Title")
+
+            db.update_job_source_title(jid, "Updated Channel - Updated Title")
+            job2 = db.get_audio_job(jid)
+            assert job2 is not None
+            self.assertEqual(job2.source_title, "Updated Channel - Updated Title")
 
     def test_youtube_result_actions_buttons(self) -> None:
         try:
@@ -2189,15 +2331,19 @@ class TestYouTubeSupport(unittest.TestCase):
             [cb for _, cb in buttons_sub],
             ["act:job1:summary", "act:job1:yt_direct", "act:job1:txt", "act:job1:tr:en"],
         )
-        self.assertIn(("📄 Скачать текст в файле txt", "act:job1:txt"), buttons_sub)
+        self.assertIn(("📄 Скачать текст как .txt файл", "act:job1:txt"), buttons_sub)
 
         kb_dir = build_result_actions("job2", "youtube_direct", ui_lang="en", translate_target_lang=None)
-        callbacks_dir = [btn.callback_data for row in kb_dir.inline_keyboard for btn in row]
-        self.assertEqual(callbacks_dir, ["act:job2:summary", "act:job2:txt"])
+        buttons_dir = [(btn.text, btn.callback_data) for row in kb_dir.inline_keyboard for btn in row]
+        self.assertEqual(
+            [cb for _, cb in buttons_dir],
+            ["act:job2:summary", "act:job2:txt"],
+        )
+        self.assertIn(("📄 Download text as .txt file", "act:job2:txt"), buttons_dir)
 
         kb_txt = build_result_actions("job3", "youtube_txt_only", ui_lang="fr", translate_target_lang=None)
         buttons_txt = [(btn.text, btn.callback_data) for row in kb_txt.inline_keyboard for btn in row]
-        self.assertEqual(buttons_txt, [("📄 Télécharger le texte (.txt)", "act:job3:txt")])
+        self.assertEqual(buttons_txt, [("📄 Télécharger le texte en fichier .txt", "act:job3:txt")])
 
 
 if __name__ == "__main__":

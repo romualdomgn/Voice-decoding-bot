@@ -45,6 +45,7 @@ class AudioJob:
     file_size: int = 0
     chat_id: int | None = None
     message_id: int | None = None
+    source_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,7 @@ class Storage:
                     file_size INTEGER NOT NULL DEFAULT 0,
                     chat_id INTEGER,
                     message_id INTEGER,
+                    source_title TEXT,
                     created_at REAL NOT NULL
                 );
 
@@ -232,6 +234,8 @@ class Storage:
                 conn.execute("ALTER TABLE audio_jobs ADD COLUMN chat_id INTEGER")
             if "message_id" not in job_cols:
                 conn.execute("ALTER TABLE audio_jobs ADD COLUMN message_id INTEGER")
+            if "source_title" not in job_cols:
+                conn.execute("ALTER TABLE audio_jobs ADD COLUMN source_title TEXT")
 
             # Первичная инициализация счётчиков из уже существующих записей audio_jobs
             existing_audio = conn.execute(
@@ -881,6 +885,7 @@ class Storage:
         file_size: int = 0,
         chat_id: int | None = None,
         message_id: int | None = None,
+        source_title: str | None = None,
     ) -> str:
         job_id = secrets.token_urlsafe(8)
         now = time.time()
@@ -889,8 +894,8 @@ class Storage:
             conn.execute(
                 """
                 INSERT INTO audio_jobs
-                    (job_id, user_id, file_id, mime_type, is_video_note, duration_sec, last_text, file_size, chat_id, message_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (job_id, user_id, file_id, mime_type, is_video_note, duration_sec, last_text, file_size, chat_id, message_id, source_title, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -903,6 +908,7 @@ class Storage:
                     int(file_size or 0),
                     chat_id,
                     message_id,
+                    source_title,
                     now,
                 ),
             )
@@ -916,11 +922,18 @@ class Storage:
                 (text, job_id),
             )
 
+    def update_job_source_title(self, job_id: str, source_title: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE audio_jobs SET source_title = ? WHERE job_id = ?",
+                (source_title, job_id),
+            )
+
     def get_audio_job(self, job_id: str) -> AudioJob | None:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT job_id, user_id, file_id, mime_type, is_video_note, duration_sec, last_text, file_size, chat_id, message_id
+                SELECT job_id, user_id, file_id, mime_type, is_video_note, duration_sec, last_text, file_size, chat_id, message_id, source_title
                 FROM audio_jobs WHERE job_id = ?
                 """,
                 (job_id,),
@@ -938,4 +951,5 @@ class Storage:
             file_size=int(row["file_size"] or 0),
             chat_id=int(row["chat_id"]) if row["chat_id"] is not None else None,
             message_id=int(row["message_id"]) if row["message_id"] is not None else None,
+            source_title=str(row["source_title"]) if row["source_title"] else None,
         )
