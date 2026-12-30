@@ -22,7 +22,7 @@
   - Поддерживаются ссылки `youtube.com/watch`, `youtu.be/`, `youtube.com/shorts/`, `youtube.com/live/` и `youtube.com/embed/`.
   - **Основной путь (быстро и для длинных роликов):** модуль `youtube_utils.py` получает субтитры через `youtube-transcript-api` (с приоритетом субтитров на языке оригинала — ручных на языке речи, иначе оригинальных автосубтитров без подмены на сторонний перевод, с поддержкой `GEMINI_PROXY`), после чего `Gemini Flash-Lite` вычитывает текст с учётом словаря `/vocab` — восстанавливает пунктуацию, абзацы и исправляет опечатки автосубтитров (длинные ролики автоматически разбиваются на части по 10 000 символов без обрезки ответа).
   - **Автоматический откат (fallback):** если субтитры отключены или недоступны, бот автоматически передаёт ссылку напрямую в Gemini API (`fileData.fileUri`) через уже настроенный `GEMINI_PROXY` и резервный ключ `GEMINI_API_KEY_RESERVE`.
-  - Под результатом доступны кнопки `📋 Саммари`, `🎬 Через Gemini (видео)` (для повторной расшифровки напрямую, если субтитры не устроили) и автоматическая кнопка перевода из `/settings`.
+  - Под результатом доступны кнопки `📋 Саммари`, `🎬 Через Gemini (видео)` (для повторной расшифровки напрямую, если субтитры не устроили), **`📄 Скачать текст в файле txt`** (выгружает полный текст единым UTF-8 файлом `youtube_<video_id>.txt` со ссылкой на ролик — удобно для длинных подкастов, пересылки и анализа в LLM) и автоматическая кнопка перевода из `/settings` (переведённый текст YouTube также можно скачать в `youtube_<video_id>_<lang>.txt`).
 - **Перевод расшифрованного текста и раздел `/settings` (кнопка `🌐 Настройки` / `🌐 Settings`):**
   - **По умолчанию:** язык бота — **Русский**, язык перевода — **Русский**.
   - **Язык интерфейса бота (10):** `🇷🇺 Русский`, `🇬🇧 English`, `🇫🇷 Français`, `🇩🇪 Deutsch`, `🇮🇹 Italiano`, `🇪🇸 Español`, `🇵🇹 Português`, `🇮🇳 हिन्दी (Hindi)`, `🇨🇳 中文 (Chinese)`, `🇯🇵 日本語 (Japanese)` — переключаются все сообщения, кнопки, нижняя клавиатура, меню команд `/` и статусы обработки.
@@ -61,7 +61,7 @@
 ├── log_security.py       # Маскирование токенов, API-ключей, API_HASH и паролей прокси в логах и traceback
 ├── network.py            # AiohttpSession (IPv4, DNS cache, Keep-Alive, SOCKS5 rdns=False, silent middleware)
 ├── mtproto_downloader.py # Ленивый Telethon-клиент для скачивания файлов >20 МБ (до 2 ГБ) + ffmpeg на диске
-├── youtube_utils.py      # Парсинг YouTube-ссылок, получение субтитров (youtube-transcript-api) и нарезка для вычитки
+├── youtube_utils.py      # Парсинг YouTube-ссылок, получение субтитров (youtube-transcript-api), нарезка для вычитки и экспорт в .txt
 ├── audio_utils.py        # Извлечение аудио с диска/памяти через ffmpeg (WAV 16 кГц -> MP3 64k -> OGG Opus)
 ├── storage.py            # SQLite WAL (user_prefs, audio_jobs, user_stats, allowed_users, deleted_users_undo, access_requests, vocabulary, meta)
 ├── model_registry.py     # Динамический список Flash/Flash-Lite моделей Gemini, auto_lite/auto, цепочка вычитки (gemini-3.5-flash -> Flash-Lite), per-key cooldown

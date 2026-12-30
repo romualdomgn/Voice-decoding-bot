@@ -2147,6 +2147,36 @@ class TestYouTubeSupport(unittest.TestCase):
 
             asyncio.run(_run())
 
+    def test_build_youtube_txt_payload(self) -> None:
+        from youtube_utils import build_youtube_txt_payload
+
+        fname, data = build_youtube_txt_payload(
+            text="  Привет, это расшифровка подкаста.  ",
+            source_url="https://youtu.be/4YmUbW73Taw?si=abc",
+        )
+        self.assertEqual(fname, "youtube_4YmUbW73Taw.txt")
+        decoded = data.decode("utf-8")
+        self.assertEqual(
+            decoded,
+            "https://www.youtube.com/watch?v=4YmUbW73Taw\n\nПривет, это расшифровка подкаста.\n",
+        )
+
+        fname_tr, data_tr = build_youtube_txt_payload(
+            text="Translated podcast text.",
+            source_url="https://www.youtube.com/watch?v=4YmUbW73Taw",
+            lang_suffix="ru",
+        )
+        self.assertEqual(fname_tr, "youtube_4YmUbW73Taw_ru.txt")
+        self.assertIn("Translated podcast text.", data_tr.decode("utf-8"))
+
+        fname_fb, data_fb = build_youtube_txt_payload(
+            text="Plain text",
+            source_url="not_a_url",
+            fallback_id="transcript_abc",
+        )
+        self.assertEqual(fname_fb, "transcript_abc.txt")
+        self.assertEqual(data_fb.decode("utf-8"), "Plain text\n")
+
     def test_youtube_result_actions_buttons(self) -> None:
         try:
             from main import build_result_actions
@@ -2154,12 +2184,20 @@ class TestYouTubeSupport(unittest.TestCase):
             self.skipTest("aiogram not installed")
 
         kb_sub = build_result_actions("job1", "youtube_subtitles", ui_lang="ru", translate_target_lang="en")
-        callbacks_sub = [btn.callback_data for row in kb_sub.inline_keyboard for btn in row]
-        self.assertEqual(callbacks_sub, ["act:job1:summary", "act:job1:yt_direct", "act:job1:tr:en"])
+        buttons_sub = [(btn.text, btn.callback_data) for row in kb_sub.inline_keyboard for btn in row]
+        self.assertEqual(
+            [cb for _, cb in buttons_sub],
+            ["act:job1:summary", "act:job1:yt_direct", "act:job1:txt", "act:job1:tr:en"],
+        )
+        self.assertIn(("📄 Скачать текст в файле txt", "act:job1:txt"), buttons_sub)
 
         kb_dir = build_result_actions("job2", "youtube_direct", ui_lang="en", translate_target_lang=None)
         callbacks_dir = [btn.callback_data for row in kb_dir.inline_keyboard for btn in row]
-        self.assertEqual(callbacks_dir, ["act:job2:summary"])
+        self.assertEqual(callbacks_dir, ["act:job2:summary", "act:job2:txt"])
+
+        kb_txt = build_result_actions("job3", "youtube_txt_only", ui_lang="fr", translate_target_lang=None)
+        buttons_txt = [(btn.text, btn.callback_data) for row in kb_txt.inline_keyboard for btn in row]
+        self.assertEqual(buttons_txt, [("📄 Télécharger le texte (.txt)", "act:job3:txt")])
 
 
 if __name__ == "__main__":

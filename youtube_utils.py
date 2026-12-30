@@ -311,3 +311,30 @@ async def fetch_youtube_transcript_async(
         proxy_url,
         preferred_langs,
     )
+
+
+def build_youtube_txt_payload(
+    text: str,
+    source_url: str | None = None,
+    lang_suffix: str | None = None,
+    fallback_id: str = "transcript",
+) -> tuple[str, bytes]:
+    """
+    Формирует имя файла и UTF-8 содержимое .txt для выгрузки расшифровки YouTube.
+    Возвращает (filename, payload_bytes).
+    """
+    cleaned_text = (text or "").strip()
+    safe_suffix = re.sub(r"[^A-Za-z0-9_-]+", "", (lang_suffix or "").strip().lower())
+    suffix_part = f"_{safe_suffix}" if safe_suffix else ""
+
+    yt_match = extract_youtube_url(source_url) if source_url else None
+    if yt_match is not None:
+        video_id, canonical_url = yt_match
+        filename = f"youtube_{video_id}{suffix_part}.txt"
+        content = f"{canonical_url}\n\n{cleaned_text}\n"
+    else:
+        safe_base = re.sub(r"[^A-Za-z0-9_-]+", "", fallback_id) or "transcript"
+        filename = f"{safe_base}{suffix_part}.txt"
+        content = f"{cleaned_text}\n"
+
+    return filename, content.encode("utf-8")

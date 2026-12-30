@@ -57,7 +57,11 @@ from storage import (
 )
 from tinyasr_client import TinyAsrClient
 from version_info import AppVersion, STATE_FILENAME, resolve_app_version
-from youtube_utils import extract_youtube_url, fetch_youtube_transcript_async
+from youtube_utils import (
+    build_youtube_txt_payload,
+    extract_youtube_url,
+    fetch_youtube_transcript_async,
+)
 
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
@@ -885,6 +889,10 @@ async def build_flash_models_menu(
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _format_char_count(count: int) -> str:
+    return f"{count:,}".replace(",", "\u00a0")
+
+
 def build_result_actions(
     job_id: str,
     used_engine: str,
@@ -894,7 +902,16 @@ def build_result_actions(
     lang = normalize_ui_lang(ui_lang)
     rows: list[list[InlineKeyboardButton]] = []
 
-    if used_engine in ("youtube_subtitles", "youtube_direct"):
+    if used_engine == "youtube_txt_only":
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=t(lang, "act_yt_txt_btn"),
+                    callback_data=f"act:{job_id}:txt",
+                )
+            ]
+        )
+    elif used_engine in ("youtube_subtitles", "youtube_direct"):
         row1 = [
             InlineKeyboardButton(
                 text=t(lang, "act_summary_btn"),
@@ -908,7 +925,13 @@ def build_result_actions(
                     callback_data=f"act:{job_id}:yt_direct",
                 )
             )
-        rows.append(row1)
+        row2 = [
+            InlineKeyboardButton(
+                text=t(lang, "act_yt_txt_btn"),
+                callback_data=f"act:{job_id}:txt",
+            )
+        ]
+        rows.extend([row1, row2])
     else:
         row1 = []
         if used_engine.startswith("transcribe"):
@@ -2363,6 +2386,42 @@ def create_router(
             await callback.answer(t(lang, "reprocess_not_found"), show_alert=True)
             return
 
+        if action == "txt":
+            if not job.last_text or not job.last_text.strip():
+                await callback.answer(t(lang, "reprocess_no_text_export"), show_alert=True)
+                return
+            lang_suffix = (
+                job.mime_type.split(":", 1)[1]
+                if job.mime_type.startswith("video/youtube:")
+                else None
+            )
+            filename, payload = build_youtube_txt_payload(
+                text=job.last_text,
+                source_url=job.file_id,
+                lang_suffix=lang_suffix,
+                fallback_id=f"transcript_{job.job_id}",
+            )
+            doc = BufferedInputFile(payload, filename=filename)
+            try:
+                await callback.message.answer_document(
+                    doc,
+                    caption=t(
+                        lang,
+                        "yt_txt_caption",
+                        chars=_format_char_count(len(job.last_text.strip())),
+                    ),
+                    disable_notification=True,
+                    parse_mode=None,
+                )
+                await callback.answer(t(lang, "yt_txt_sent_toast"))
+            except Exception as exc:
+                logger.exception("Ошибка отправки txt-файла")
+                await callback.answer(
+                    t(lang, "reprocess_error", error=format_exc_brief(exc))[:180],
+                    show_alert=True,
+                )
+            return
+
         if action.startswith("tr:"):
             if not job.last_text:
                 await callback.answer(t(lang, "reprocess_no_text"), show_alert=True)
@@ -2386,8 +2445,31 @@ def create_router(
                     on_status=tracker.emit,
                     ui_lang=lang,
                 )
+                reply_kb: InlineKeyboardMarkup | None = None
+                if job.mime_type.startswith("video/youtube"):
+                    tr_job_id = storage.create_audio_job(
+                        user_id=callback.from_user.id,
+                        file_id=job.file_id,
+                        mime_type=f"video/youtube:{target_code}",
+                        is_video_note=True,
+                        duration_sec=None,
+                        last_text=result.text,
+                        file_size=0,
+                        chat_id=callback.message.chat.id,
+                        message_id=callback.message.message_id,
+                    )
+                    reply_kb = build_result_actions(
+                        tr_job_id,
+                        "youtube_txt_only",
+                        ui_lang=lang,
+                    )
                 await tracker.cleanup()
-                await send_chunked_result(callback.message, result, ui_lang=lang)
+                await send_chunked_result(
+                    callback.message,
+                    result,
+                    reply_markup=reply_kb,
+                    ui_lang=lang,
+                )
             except Exception as exc:
                 logger.exception("Ошибка перевода текста")
                 await tracker.cleanup()
