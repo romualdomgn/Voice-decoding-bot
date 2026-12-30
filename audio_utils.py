@@ -175,6 +175,46 @@ async def convert_media_for_transcribe(
         return await extract_audio_from_file_for_transcribe(in_file, max_wav_bytes=max_wav_bytes)
 
 
+async def convert_media_to_wav_16k_file(
+    media_bytes: bytes,
+    mime_type: str,
+    output_wav: Path,
+) -> None:
+    """Converts any audio/video bytes to 16 kHz mono PCM WAV directly on disk."""
+    if not media_bytes:
+        raise RuntimeError("Входные медиаданные пустые (0 байт).")
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("Для TinyASR требуется установленный ffmpeg.")
+    ext = mime_to_extension(mime_type)
+    with tempfile.TemporaryDirectory(prefix="voice_bot_wav_") as tmpdir:
+        in_file = Path(tmpdir) / f"input{ext}"
+        in_file.write_bytes(media_bytes)
+        rc, err = await _run_ffmpeg(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(in_file),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                str(output_wav),
+            ]
+        )
+        if rc != 0 or not output_wav.exists() or output_wav.stat().st_size <= 44:
+            raise RuntimeError(
+                f"Ошибка ffmpeg при конвертации в WAV 16 кГц: {err or 'нет аудиодорожки'}"
+            )
+
+
 async def extract_audio_ogg_from_video(video_bytes: bytes) -> bytes:
     """Обратная совместимость: возвращает сконвертированный аудиопоток из видео."""
     audio_bytes, _ = await convert_media_for_transcribe(video_bytes, mime_type="video/mp4")

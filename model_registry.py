@@ -10,6 +10,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+POLISH_PRIMARY_MODEL_ID = "gemini-3.5-flash"
 VERSION_RE = re.compile(r"gemini-(\d+)(?:\.(\d+))?")
 
 EXCLUDED_SUBSTRINGS = (
@@ -286,3 +287,15 @@ class RuntimeModelManager:
             models, _ = await self.list_models()
             return self.prioritize_chain(build_gemini_auto_lite_chain(models))
         return [sel]
+
+    async def resolve_polish_chain(self, selection: str) -> list[str]:
+        """
+        Цепочка моделей для текстовой вычитки после TinyASR:
+        начинаем с gemini-3.5-flash, а при её недоступности переключаемся на Flash-Lite.
+        """
+        lite_chain = await self.resolve_flash_chain(selection)
+        combined: list[str] = [POLISH_PRIMARY_MODEL_ID]
+        for model_id in lite_chain:
+            if model_id != POLISH_PRIMARY_MODEL_ID and model_id not in combined:
+                combined.append(model_id)
+        return self.prioritize_chain(combined)

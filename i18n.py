@@ -121,6 +121,7 @@ def translate_button_label(target_lang: str) -> str:
 
 ENGINE_LABELS_BY_LANG: dict[str, dict[str, str]] = {
     "ru": {
+        "tinyasr_hybrid": "🤖 TinyASR + Flash / Lite (Гибрид)",
         "transcribe_smart": "🎙️ Transcribe 3.5 (Smart)",
         "transcribe_verbatim": "📝 Transcribe 3.5 (Дословно)",
         "transcribe_diarize": "👥 Transcribe 3.5 (По спикерам)",
@@ -128,6 +129,7 @@ ENGINE_LABELS_BY_LANG: dict[str, dict[str, str]] = {
         "flash_summary": "📋 Flash-Lite + Саммари",
     },
     "en": {
+        "tinyasr_hybrid": "🤖 TinyASR + Flash / Lite (Hybrid)",
         "transcribe_smart": "🎙️ Transcribe 3.5 (Smart)",
         "transcribe_verbatim": "📝 Transcribe 3.5 (Verbatim)",
         "transcribe_diarize": "👥 Transcribe 3.5 (By speakers)",
@@ -152,7 +154,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "kb_about": "ℹ️ О приложении",
         # Команды Telegram
         "cmd_start_desc": "Запуск и справка",
-        "cmd_model_desc": "Выбор режима (Transcribe 3.5 / Flash-Lite)",
+        "cmd_model_desc": "Выбор режима (TinyASR / Transcribe 3.5 / Flash-Lite)",
         "cmd_settings_desc": "Язык бота и язык перевода",
         "cmd_status_desc": "Текущие настройки и статус",
         "cmd_manual_desc": "Руководство пользователя",
@@ -161,8 +163,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "cmd_vocab_desc": "Словарь терминов (админ)",
         # /start
         "start_text": (
-            "Перешлите мне голосовое сообщение, аудиофайл, видео-«кружочек» или обычное видео — "
-            "я расшифрую его в текст.\n"
+            "Перешлите мне голосовое сообщение, аудиофайл, видео-«кружочек», обычное видео "
+            "или ссылку на YouTube — я расшифрую его в текст.\n"
             "Если запись на иностранном языке, под расшифровкой автоматически появится кнопка "
             "встроенного переводчика на выбранный вами язык.\n\n"
             "Текущий режим: {engine}\n"
@@ -199,8 +201,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "req_approved_toast": "Доступ для {user_id} одобрен",
         "req_approved_welcome": (
             "✅ Администратор одобрил вам доступ к боту!\n\n"
-            "Перешлите мне голосовое сообщение, аудиофайл, видео-«кружочек» или обычное видео — "
-            "я расшифрую его в текст. Для записей на иностранном языке доступен встроенный переводчик (/settings)."
+            "Перешлите мне голосовое сообщение, аудиофайл, видео-«кружочек», обычное видео "
+            "или ссылку на YouTube — я расшифрую его в текст. Для записей на иностранном языке "
+            "доступен встроенный переводчик (/settings)."
         ),
         "req_denied_card": "❌ Запрос на доступ отклонён\n\n• Telegram ID: {user_id}{user_line}",
         "req_denied_user_line": "\n• Пользователь: {note}",
@@ -249,12 +252,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_mode": "• Режим: {engine}",
         "status_fallback_label": "Резерв Flash-Lite",
         "status_flash_label": "Flash-Lite выбор",
-        "status_chain": "• Цепочка Flash-Lite: {chain}",
+        "status_chain": "• Цепочка Flash / Lite: {chain}",
         "status_vocab": "• Словарь терминов: {count} слов",
         "status_admin_header": "🔐 Админ-инфо:",
         "status_allowed_ids": "• Разрешено ID: {total} (из .env: {env_count}, добавлено в боте: {dyn_count}, админов: {admin_count})",
         "status_reserve_key": "• Резервный Gemini API key: {status}",
         "status_mtproto": "• MTProto (>20 МБ): {status}",
+        "status_tinyasr": "• TinyASR (локально): {status}",
+        "status_tinyasr_ready": "активен ({langs} яз.)",
+        "status_tinyasr_off": "недоступен",
         "status_reserve_set": "настроен",
         "status_reserve_unset": "не задан",
         "status_tg_proxy": "• Telegram proxy: {value}",
@@ -266,8 +272,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "model_menu_text": (
             "⚙️ Настройки расшифровки\n\n"
             "Активный режим: {engine}\n"
-            "Модель / резерв Flash-Lite: {flash_model}\n"
-            "При недоступности Transcribe 3.5 бот автоматически переходит на Flash-Lite.\n\n"
+            "Резерв Flash-Lite: {flash_model}\n"
+            "В гибридном режиме: локальный TinyASR → вычитка в gemini-3.5-flash (резерв Flash-Lite; при сбое LLM — текст TinyASR), а при сбое TinyASR — Transcribe 3.5.\n\n"
             "Выберите движок по умолчанию для новых голосовых и кружочков:"
         ),
         "model_pick_flash_btn": "🔧 Выбрать версию Flash/Lite",
@@ -354,7 +360,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "users_stats_back_btn": "◀️ Пользователи",
         # /vocab
         "vocab_title": "📖 Словарь терминов ({count}/{max_terms})",
-        "vocab_desc": "Используется в Gemini 3.5 Transcribe (Smart / Дословно) и в резервном Flash-Lite.",
+        "vocab_desc": "Используется в TinyASR + Flash/Lite (Гибрид), Gemini 3.5 Transcribe (Smart / Дословно) и Flash-Lite.",
         "vocab_empty_status": "Статус: словарь пока пуст.",
         "vocab_limit_warn": "⚠️ Рекомендуется до 100 терминов для максимальной точности распознавания.",
         "vocab_quick_cmds": (
@@ -395,6 +401,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "act_smart_btn": "🎙️ Transcribe Smart",
         "act_diarize_btn": "👥 По спикерам",
         "act_summary_btn": "📋 Саммари",
+        "act_yt_direct_btn": "🎬 Через Gemini (видео)",
         "media_too_large": "⚠️ Файл больше 20 МБ — стандартный Telegram Bot API не позволяет скачать его боту.",
         "media_too_large_mtproto": "⚠️ Файл превышает максимально допустимый размер ({max_mb} МБ).",
         "media_downloading": "📥 Скачиваю аудио из Telegram...",
@@ -403,22 +410,31 @@ STRINGS: dict[str, dict[str, str]] = {
         "mtproto_progress": "📥 Скачиваю файл: {pct}% ({rec_mb} / {tot_mb} МБ)...",
         "mtproto_progress_unknown": "📥 Скачиваю файл: {rec_mb} МБ...",
         "mtproto_extracting": "🎬 Извлекаю аудиодорожку через ffmpeg...",
+        # YouTube-ссылки
+        "yt_fetching_subtitles": "📺 Ищу субтитры YouTube...",
+        "yt_proofread_single": "✨ Вычитываю субтитры через Flash-Lite...",
+        "yt_proofread_chunk": "✨ Вычитываю субтитры (часть {part}/{total})...",
+        "yt_fallback_direct": "⚠️ Субтитры недоступны — расшифровываю видео напрямую через Gemini...",
+        "yt_direct_status": "🎬 Расшифровываю YouTube-видео напрямую через Gemini...",
+        "yt_error": "❌ Не удалось расшифровать YouTube-видео:\n{error}",
         # /manual и /about
         "manual_text": (
             "📖 Руководство пользователя\n\n"
             "1. Что можно отправлять\n"
             "• Голосовые сообщения и аудиофайлы (MP3, OGG, M4A, WAV и др.)\n"
             "• Видео-«кружочки»\n"
-            "• Обычные видеофайлы (включая крупные файлы свыше 20 МБ — бот сам извлечёт аудиодорожку)\n\n"
+            "• Обычные видеофайлы (включая крупные файлы свыше 20 МБ — бот сам извлечёт аудиодорожку)\n"
+            "• Ссылки на публичные видео YouTube (youtube.com, youtu.be, Shorts) — бот получает субтитры и аккуратно вычитывает текст через Flash-Lite (исправляет пунктуацию, абзацы и ошибки автосубтитров), а при отсутствии субтитров автоматически расшифровывает видео напрямую через Gemini API без скачивания на сервер\n\n"
             "2. Режимы расшифровки (/model или «⚙️ Модель / Режим»)\n"
-            "• 🎙️ Transcribe 3.5 (Smart) — умная расшифровка по умолчанию: убирает слова-паразиты, заминки и оговорки, сохраняя точный смысл\n"
+            "• 🤖 TinyASR + Flash / Lite (Гибрид) — режим по умолчанию: локальная расшифровка речи на сервере через TinyASR, затем обязательная вычитка омофонов, пунктуации и сверка терминов через gemini-3.5-flash (при недоступности — автоматический переход на Flash-Lite). Если LLM недоступна, бот сразу отдаёт готовый текст TinyASR; если TinyASR не уверен в языке или произошёл сбой — автоматически подключается облачная Transcribe 3.5\n"
+            "• 🎙️ Transcribe 3.5 (Smart) — облачная умная расшифровка: убирает слова-паразиты, заминки и оговорки, сохраняя точный смысл\n"
             "• 📝 Transcribe 3.5 (Дословно) — дословная расшифровка без редактирования\n"
             "• 👥 Transcribe 3.5 (По спикерам) — разделение диалога по репликам спикеров\n"
             "• ⚡ Flash-Lite — быстрая расшифровка с выбором версии модели или авторежима\n"
             "• 📋 Flash-Lite + Саммари — краткое резюме и полная расшифровка в одном ответе\n\n"
             "3. Быстрые кнопки под результатом\n"
-            "После расшифровки можно в одно нажатие (без повторной пересылки файла):\n"
-            "• перерасшифровать запись другим движком (⚡ Flash-Lite / 🎙️ Transcribe Smart);\n"
+            "После расшифровки можно в одно нажатие (без повторной пересылки файла или ссылки):\n"
+            "• перерасшифровать запись другим движком (⚡ Flash-Lite / 🎙️ Transcribe Smart) или видео YouTube напрямую через Gemini (🎬 Через Gemini (видео));\n"
             "• разбить текст по спикерам (👥 По спикерам);\n"
             "• получить краткое резюме (📋 Саммари);\n"
             "• перевести текст — кнопка появляется автоматически, если язык речи отличается от выбранного языка перевода.\n"
@@ -433,7 +449,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "ℹ️ <b>О приложении</b>\n\n"
             "Данный бот это приложение с открытым исходным кодом. "
             "Репозиторий находится по адресу "
-            "<a href=\"https://github.com/romualdomgn/Voice-decoding-bot\">https://github.com/romualdomgn/Voice-decoding-bot</a>.\n"
+            "<a href=\"https://github.com/romualdomgn/Voice-decoding-bot\">https://github.com/romualdomgn/Voice-decoding-bot</a>.\n\n"
             "Предложения по улучшению дизайна и юзабилити (UX/UI) направлять создателю и администратору бота "
             "<a href=\"https://t.me/litvinovroman\">@litvinovroman</a>.\n\n"
             "{version_footer}"
@@ -461,6 +477,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "gemini_reencode_wav": "🔄 Перекодирую аудио в WAV 16 кГц и повторяю...",
         "gemini_tx_paused": "⚠️ Transcribe 3.5 временно на паузе — перехожу на Flash-Lite...",
         "gemini_tx_fallback": "⚠️ Transcribe 3.5 недоступна — переключаюсь на Flash-Lite...",
+        "tinyasr_converting": "🎬 Подготавливаю аудио для TinyASR (WAV 16 кГц)...",
+        "tinyasr_running": "🖥️ Расшифровываю локально через TinyASR...",
+        "tinyasr_polishing": "✨ Вычитываю текст и сверяю словарь (gemini-3.5-flash / Flash-Lite)...",
+        "tinyasr_fallback_cloud": "⚠️ TinyASR не смог распознать запись — переключаюсь на Transcribe 3.5...",
+        "tinyasr_llm_fallback_raw": "⚠️ Gemini LLM недоступна — отправляю результат TinyASR...",
         "speaker_prefix": "Спикер",
     },
     "en": {
@@ -472,7 +493,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "kb_about": "ℹ️ About app",
         # Telegram commands
         "cmd_start_desc": "Start & help",
-        "cmd_model_desc": "Select mode (Transcribe 3.5 / Flash-Lite)",
+        "cmd_model_desc": "Select mode (TinyASR / Transcribe 3.5 / Flash-Lite)",
         "cmd_settings_desc": "Bot & translation language",
         "cmd_status_desc": "Current status & statistics",
         "cmd_manual_desc": "User’s manual",
@@ -481,8 +502,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "cmd_vocab_desc": "Custom vocabulary (admin)",
         # /start
         "start_text": (
-            "Forward me a voice message, audio file, video note, or regular video — "
-            "I will transcribe it into text.\n"
+            "Forward me a voice message, audio file, video note, regular video, "
+            "or a YouTube link — I will transcribe it into text.\n"
             "If the recording is in a foreign language, a quick translate button into your chosen "
             "language will appear automatically below the transcript.\n\n"
             "Current mode: {engine}\n"
@@ -519,7 +540,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "req_approved_toast": "Access approved for {user_id}",
         "req_approved_welcome": (
             "✅ The administrator has approved your access to the bot!\n\n"
-            "Forward me a voice message, audio file, video note, or regular video — "
+            "Forward me a voice message, audio file, video note, regular video, or YouTube link — "
             "I will transcribe it into text. A built-in translator is available for foreign-language recordings (/settings)."
         ),
         "req_denied_card": "❌ Access request denied\n\n• Telegram ID: {user_id}{user_line}",
@@ -569,12 +590,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "status_mode": "• Mode: {engine}",
         "status_fallback_label": "Flash-Lite fallback",
         "status_flash_label": "Flash-Lite selection",
-        "status_chain": "• Flash-Lite chain: {chain}",
+        "status_chain": "• Flash / Lite chain: {chain}",
         "status_vocab": "• Custom vocabulary: {count} terms",
         "status_admin_header": "🔐 Admin Info:",
         "status_allowed_ids": "• Allowed IDs: {total} (from .env: {env_count}, added in bot: {dyn_count}, admins: {admin_count})",
         "status_reserve_key": "• Reserve Gemini API key: {status}",
         "status_mtproto": "• MTProto (>20 MB): {status}",
+        "status_tinyasr": "• TinyASR (local): {status}",
+        "status_tinyasr_ready": "active ({langs} langs)",
+        "status_tinyasr_off": "unavailable",
         "status_reserve_set": "configured",
         "status_reserve_unset": "not set",
         "status_tg_proxy": "• Telegram proxy: {value}",
@@ -586,8 +610,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "model_menu_text": (
             "⚙️ Transcription Settings\n\n"
             "Active mode: {engine}\n"
-            "Flash-Lite model / fallback: {flash_model}\n"
-            "If Transcribe 3.5 is unavailable, the bot automatically falls back to Flash-Lite.\n\n"
+            "Flash-Lite fallback: {flash_model}\n"
+            "In Hybrid mode: local TinyASR → proofreading via gemini-3.5-flash (fallback Flash-Lite; raw TinyASR text if LLM is unavailable), and Transcribe 3.5 if TinyASR fails.\n\n"
             "Choose the default engine for new voice messages and video notes:"
         ),
         "model_pick_flash_btn": "🔧 Choose Flash/Lite version",
@@ -674,7 +698,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "users_stats_back_btn": "◀️ Users",
         # /vocab
         "vocab_title": "📖 Custom Vocabulary ({count}/{max_terms})",
-        "vocab_desc": "Used in Gemini 3.5 Transcribe (Smart / Verbatim) and fallback Flash-Lite.",
+        "vocab_desc": "Used in TinyASR + Flash/Lite (Hybrid), Gemini 3.5 Transcribe (Smart / Verbatim), and Flash-Lite.",
         "vocab_empty_status": "Status: vocabulary is currently empty.",
         "vocab_limit_warn": "⚠️ Up to 100 terms is recommended for best recognition accuracy.",
         "vocab_quick_cmds": (
@@ -715,6 +739,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "act_smart_btn": "🎙️ Transcribe Smart",
         "act_diarize_btn": "👥 By speakers",
         "act_summary_btn": "📋 Summary",
+        "act_yt_direct_btn": "🎬 Direct Gemini",
         "media_too_large": "⚠️ File exceeds 20 MB — Telegram Bot API does not allow downloading files larger than 20 MB.",
         "media_too_large_mtproto": "⚠️ File exceeds the maximum allowed size ({max_mb} MB).",
         "media_downloading": "📥 Downloading audio from Telegram...",
@@ -723,22 +748,31 @@ STRINGS: dict[str, dict[str, str]] = {
         "mtproto_progress": "📥 Downloading file: {pct}% ({rec_mb} / {tot_mb} MB)...",
         "mtproto_progress_unknown": "📥 Downloading file: {rec_mb} MB...",
         "mtproto_extracting": "🎬 Extracting audio track via ffmpeg...",
+        # YouTube links
+        "yt_fetching_subtitles": "📺 Fetching YouTube subtitles...",
+        "yt_proofread_single": "✨ Proofreading subtitles with Flash-Lite...",
+        "yt_proofread_chunk": "✨ Proofreading subtitles (part {part}/{total})...",
+        "yt_fallback_direct": "⚠️ Subtitles unavailable — transcribing video directly via Gemini...",
+        "yt_direct_status": "🎬 Transcribing YouTube video directly via Gemini...",
+        "yt_error": "❌ Failed to transcribe YouTube video:\n{error}",
         # /manual & /about
         "manual_text": (
             "📖 User’s manual\n\n"
             "1. Supported media\n"
             "• Voice messages and audio files (MP3, OGG, M4A, WAV, etc.)\n"
             "• Video notes\n"
-            "• Regular video files (including large files over 20 MB — the bot extracts the audio track automatically)\n\n"
+            "• Regular video files (including large files over 20 MB — the bot extracts the audio track automatically)\n"
+            "• Public YouTube video links (youtube.com, youtu.be, Shorts) — the bot fetches subtitles and proofreads them with Flash-Lite (restoring punctuation, paragraphs, and fixing auto-caption typos), or automatically falls back to direct Gemini API transcription when subtitles are unavailable (no server downloads)\n\n"
             "2. Transcription modes (/model or «⚙️ Model / Mode»)\n"
-            "• 🎙️ Transcribe 3.5 (Smart) — smart default mode: removes filler words and stumbles while preserving the exact meaning\n"
+            "• 🤖 TinyASR + Flash / Lite (Hybrid) — default mode: local on-server speech recognition via TinyASR, followed by mandatory proofreading of homophones, punctuation, and terminology via gemini-3.5-flash (automatically falling back to Flash-Lite if unavailable). If LLM is unavailable, the bot returns the ready TinyASR transcript; if TinyASR has low language confidence or fails, it automatically switches to cloud Transcribe 3.5\n"
+            "• 🎙️ Transcribe 3.5 (Smart) — cloud smart mode: removes filler words and stumbles while preserving the exact meaning\n"
             "• 📝 Transcribe 3.5 (Verbatim) — word-for-word transcription without editing\n"
             "• 👥 Transcribe 3.5 (By speakers) — splits dialogue by speaker turns\n"
             "• ⚡ Flash-Lite — fast transcription with selectable model version or auto mode\n"
             "• 📋 Flash-Lite + Summary — concise summary and full transcript in one reply\n\n"
             "3. Quick actions below each transcript\n"
-            "With one tap (without forwarding the file again), you can:\n"
-            "• re-transcribe using another engine (⚡ Flash-Lite / 🎙️ Transcribe Smart);\n"
+            "With one tap (without forwarding the file or link again), you can:\n"
+            "• re-transcribe using another engine (⚡ Flash-Lite / 🎙️ Transcribe Smart) or re-transcribe a YouTube video directly via Gemini (🎬 Direct Gemini);\n"
             "• split by speakers (👥 By speakers);\n"
             "• generate a concise summary (📋 Summary);\n"
             "• translate the text — the button appears automatically when the detected language differs from your translation language.\n"
@@ -753,7 +787,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "ℹ️ <b>About app</b>\n\n"
             "This bot is an open-source application. "
             "The repository is located at "
-            "<a href=\"https://github.com/romualdomgn/Voice-decoding-bot\">https://github.com/romualdomgn/Voice-decoding-bot</a>.\n"
+            "<a href=\"https://github.com/romualdomgn/Voice-decoding-bot\">https://github.com/romualdomgn/Voice-decoding-bot</a>.\n\n"
             "Send suggestions for improving design and usability (UX/UI) to the bot creator and administrator "
             "<a href=\"https://t.me/litvinovroman\">@litvinovroman</a>.\n\n"
             "{version_footer}"
@@ -781,6 +815,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "gemini_reencode_wav": "🔄 Re-encoding audio to WAV 16 kHz and retrying...",
         "gemini_tx_paused": "⚠️ Transcribe 3.5 temporarily paused — switching to Flash-Lite...",
         "gemini_tx_fallback": "⚠️ Transcribe 3.5 unavailable — switching to Flash-Lite...",
+        "tinyasr_converting": "🎬 Preparing audio for TinyASR (16 kHz WAV)...",
+        "tinyasr_running": "🖥️ Transcribing locally with TinyASR...",
+        "tinyasr_polishing": "✨ Proofreading text and checking vocabulary (gemini-3.5-flash / Flash-Lite)...",
+        "tinyasr_fallback_cloud": "⚠️ TinyASR could not transcribe the audio — switching to Transcribe 3.5...",
+        "tinyasr_llm_fallback_raw": "⚠️ Gemini LLM unavailable — returning local TinyASR transcript...",
         "speaker_prefix": "Speaker",
     },
 }

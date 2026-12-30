@@ -19,6 +19,7 @@ PLACEHOLDER_SUBSTRINGS = (
 )
 
 VALID_ENGINES = (
+    "tinyasr_hybrid",
     "transcribe_smart",
     "transcribe_verbatim",
     "transcribe_diarize",
@@ -69,6 +70,12 @@ def _parse_id_set(raw: str | None) -> frozenset[int]:
     return frozenset(result)
 
 
+def _parse_bool(raw: str | None, default: bool = True) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on", "y")
+
+
 def _parse_csv(raw: str | None) -> tuple[str, ...]:
     if not raw:
         return ()
@@ -109,6 +116,12 @@ class Config:
     telegram_api_hash: str | None = field(default=None, repr=False)
     max_mtproto_download_mb: int = 2000
     mtproto_download_workers: int = 4
+    tinyasr_enabled: bool = True
+    tinyasr_bin: Path = Path("/opt/tinyasr/tinyasr_cli")
+    tinyasr_models_dir: Path = Path("/opt/tinyasr/models")
+    tinyasr_beam: int = 0
+    tinyasr_min_lang_prob: float = 0.55
+    tinyasr_timeout_seconds: float = 300.0
 
     @property
     def has_mtproto(self) -> bool:
@@ -172,9 +185,9 @@ def load_config(dotenv_path: str | Path | None = None) -> Config:
             "Задайте хотя бы один Telegram ID в ADMIN_TELEGRAM_ID или USER_TELEGRAM_ID"
         )
 
-    default_engine = (os.getenv("DEFAULT_ENGINE") or "transcribe_smart").strip()
+    default_engine = (os.getenv("DEFAULT_ENGINE") or "tinyasr_hybrid").strip()
     if default_engine not in VALID_ENGINES:
-        default_engine = "transcribe_smart"
+        default_engine = "tinyasr_hybrid"
 
     gemini_models = (os.getenv("GEMINI_MODELS") or "auto_lite").strip()
     custom_vocabulary = _parse_csv(os.getenv("CUSTOM_VOCABULARY"))
@@ -188,6 +201,12 @@ def load_config(dotenv_path: str | Path | None = None) -> Config:
     )
     cache_ttl = max(300, int(os.getenv("MODEL_CACHE_TTL_SECONDS") or "21600"))
     db_path = Path(os.getenv("DB_PATH") or "data/voice_bot.db")
+    tinyasr_enabled = _parse_bool(os.getenv("TINYASR_ENABLED"), default=True)
+    tinyasr_bin = Path((os.getenv("TINYASR_BIN") or "/opt/tinyasr/tinyasr_cli").strip())
+    tinyasr_models_dir = Path((os.getenv("TINYASR_MODELS_DIR") or "/opt/tinyasr/models").strip())
+    tinyasr_beam = max(0, min(8, int(os.getenv("TINYASR_BEAM") or "0")))
+    tinyasr_min_lang_prob = min(0.99, max(0.0, float(os.getenv("TINYASR_MIN_LANG_PROB") or "0.55")))
+    tinyasr_timeout = max(30.0, float(os.getenv("TINYASR_TIMEOUT_SECONDS") or "300"))
 
     return Config(
         bot_token=bot_token,
@@ -209,4 +228,10 @@ def load_config(dotenv_path: str | Path | None = None) -> Config:
         llm_auto_timeout_seconds=llm_auto_timeout,
         model_cache_ttl_seconds=cache_ttl,
         db_path=db_path,
+        tinyasr_enabled=tinyasr_enabled,
+        tinyasr_bin=tinyasr_bin,
+        tinyasr_models_dir=tinyasr_models_dir,
+        tinyasr_beam=tinyasr_beam,
+        tinyasr_min_lang_prob=tinyasr_min_lang_prob,
+        tinyasr_timeout_seconds=tinyasr_timeout,
     )

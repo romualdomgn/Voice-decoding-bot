@@ -55,7 +55,9 @@ from storage import (
     UserPrefs,
     UserTranscriptionStat,
 )
+from tinyasr_client import TinyAsrClient
 from version_info import AppVersion, STATE_FILENAME, resolve_app_version
+from youtube_utils import extract_youtube_url, fetch_youtube_transcript_async
 
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
@@ -402,6 +404,7 @@ class StatusTracker:
             if (
                 (text.startswith("⏳") and self._lines and self._lines[-1].startswith("⏳"))
                 or (text.startswith("📥") and self._lines and self._lines[-1].startswith("📥"))
+                or (text.startswith("✨") and self._lines and self._lines[-1].startswith("✨"))
             ):
                 self._lines[-1] = text
             else:
@@ -520,6 +523,7 @@ def build_status_text(
     vocab_count: int | None = None,
     dynamic_users_count: int = 0,
     total_users_count: int | None = None,
+    tinyasr_status: str | None = None,
 ) -> str:
     lang = normalize_ui_lang(prefs.ui_lang)
     effective_total_users = (
@@ -583,6 +587,7 @@ def build_status_text(
         ),
         t(lang, "status_reserve_key", status=reserve_str),
         t(lang, "status_mtproto", status=mtproto_str),
+        *([t(lang, "status_tinyasr", status=tinyasr_status)] if tinyasr_status is not None else []),
         t(lang, "status_tg_proxy", value=tg_proxy_val),
         t(lang, "status_gemini_proxy", value=gemini_proxy_val),
         t(lang, "status_cooldown", value=cd_str),
@@ -885,28 +890,55 @@ def build_result_actions(
     translate_target_lang: str | None = None,
 ) -> InlineKeyboardMarkup:
     lang = normalize_ui_lang(ui_lang)
-    row1: list[InlineKeyboardButton] = []
-    if used_engine.startswith("transcribe"):
-        row1.append(
-            InlineKeyboardButton(text=t(lang, "act_flash_btn"), callback_data=f"act:{job_id}:flash")
-        )
-    else:
-        row1.append(
-            InlineKeyboardButton(text=t(lang, "act_smart_btn"), callback_data=f"act:{job_id}:smart")
-        )
+    rows: list[list[InlineKeyboardButton]] = []
 
-    if used_engine != "transcribe_diarize":
-        row1.append(
+    if used_engine in ("youtube_subtitles", "youtube_direct"):
+        row1 = [
             InlineKeyboardButton(
-                text=t(lang, "act_diarize_btn"),
-                callback_data=f"act:{job_id}:diarize",
+                text=t(lang, "act_summary_btn"),
+                callback_data=f"act:{job_id}:summary",
             )
-        )
+        ]
+        if used_engine == "youtube_subtitles":
+            row1.append(
+                InlineKeyboardButton(
+                    text=t(lang, "act_yt_direct_btn"),
+                    callback_data=f"act:{job_id}:yt_direct",
+                )
+            )
+        rows.append(row1)
+    else:
+        row1 = []
+        if used_engine.startswith("transcribe"):
+            row1.append(
+                InlineKeyboardButton(
+                    text=t(lang, "act_flash_btn"),
+                    callback_data=f"act:{job_id}:flash",
+                )
+            )
+        else:
+            row1.append(
+                InlineKeyboardButton(
+                    text=t(lang, "act_smart_btn"),
+                    callback_data=f"act:{job_id}:smart",
+                )
+            )
 
-    row2 = [
-        InlineKeyboardButton(text=t(lang, "act_summary_btn"), callback_data=f"act:{job_id}:summary")
-    ]
-    rows = [row1, row2]
+        if used_engine != "transcribe_diarize":
+            row1.append(
+                InlineKeyboardButton(
+                    text=t(lang, "act_diarize_btn"),
+                    callback_data=f"act:{job_id}:diarize",
+                )
+            )
+
+        row2 = [
+            InlineKeyboardButton(
+                text=t(lang, "act_summary_btn"),
+                callback_data=f"act:{job_id}:summary",
+            )
+        ]
+        rows.extend([row1, row2])
 
     if translate_target_lang:
         norm_target = normalize_translate_lang(translate_target_lang)
@@ -925,7 +957,7 @@ def build_result_actions(
 async def resolve_translation_target(
     text: str,
     prefs: UserPrefs,
-    gemini: GeminiHybridClient,
+    gemini: GeminiHybridClient | None,
 ) -> str | None:
     """
     Проверяет язык получившейся расшифровки.
@@ -934,7 +966,7 @@ async def resolve_translation_target(
     target_lang = normalize_translate_lang(prefs.translate_lang)
     detected, is_confident = detect_language_heuristic(text)
 
-    if needs_llm_language_check(text, target_lang, detected, is_confident):
+    if gemini is not None and needs_llm_language_check(text, target_lang, detected, is_confident):
         llm_detected = await gemini.detect_text_language(text, prefs.flash_model)
         if llm_detected:
             detected = llm_detected
@@ -979,8 +1011,93 @@ async def run_engine(
     allow_fallback: bool = True,
     ignore_cooldown: bool = False,
     ui_lang: str = "ru",
+    tinyasr: TinyAsrClient | None = None,
 ) -> TranscriptionResult:
     fallback = flash_model if allow_fallback else None
+    if engine == "tinyasr_hybrid":
+        if tinyasr is not None and tinyasr.is_available():
+            raw_asr = None
+            try:
+                raw_asr = await tinyasr.transcribe(
+                    media_bytes=media_bytes,
+                    mime_type=mime_type,
+                    vocab=gemini.get_vocabulary(),
+                    on_status=on_status,
+                    ui_lang=ui_lang,
+                )
+            except Exception as exc:
+                logger.warning("TinyASR failed (%s) — falling back to Gemini audio", format_exc_brief(exc))
+
+            usable_local = (
+                raw_asr is not None
+                and not raw_asr.no_speech
+                and bool(raw_asr.text.strip())
+                and raw_asr.prob >= tinyasr.min_lang_prob
+            )
+            if usable_local and raw_asr is not None:
+                await on_status(t(ui_lang, "tinyasr_polishing"))
+                try:
+                    return await gemini.polish_transcript_text(
+                        raw_text=raw_asr.text,
+                        flash_selection=flash_model,
+                        detected_lang=raw_asr.language,
+                        on_status=on_status,
+                        ui_lang=ui_lang,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Flash-Lite proofreading failed (%s) — returning raw TinyASR text",
+                        format_exc_brief(exc),
+                    )
+                    await on_status(t(ui_lang, "tinyasr_llm_fallback_raw"))
+                    return TranscriptionResult(
+                        text=raw_asr.text.strip(),
+                        model_label=f"tinyasr ({raw_asr.language})",
+                        fallback_used=True,
+                        key_used="local",
+                    )
+
+            logger.info(
+                "TinyASR result not usable (res=%s) — switching to Gemini audio",
+                (
+                    f"lang={raw_asr.language},prob={raw_asr.prob:.2f},no_speech={raw_asr.no_speech},len={len(raw_asr.text)}"
+                    if raw_asr is not None
+                    else "error"
+                ),
+            )
+            await on_status(t(ui_lang, "tinyasr_fallback_cloud"))
+            try:
+                return await gemini.transcribe_dedicated(
+                    media_bytes,
+                    mime_type,
+                    is_video_note,
+                    mode="smart",
+                    on_status=on_status,
+                    fallback_flash_selection=fallback,
+                    ignore_cooldown=ignore_cooldown,
+                    ui_lang=ui_lang,
+                )
+            except Exception:
+                if raw_asr is not None and raw_asr.text.strip():
+                    logger.warning("Gemini audio fallback also failed — returning low-confidence TinyASR text")
+                    return TranscriptionResult(
+                        text=raw_asr.text.strip(),
+                        model_label=f"tinyasr ({raw_asr.language})",
+                        fallback_used=True,
+                        key_used="local",
+                    )
+                raise
+
+        return await gemini.transcribe_dedicated(
+            media_bytes,
+            mime_type,
+            is_video_note,
+            mode="smart",
+            on_status=on_status,
+            fallback_flash_selection=fallback,
+            ignore_cooldown=ignore_cooldown,
+            ui_lang=ui_lang,
+        )
     if engine == "flash_summary":
         return await gemini.transcribe_flash_lite(
             media_bytes,
@@ -1039,6 +1156,7 @@ def create_router(
     gemini: GeminiHybridClient,
     mtproto: MtprotoMediaDownloader | None = None,
     app_version: AppVersion | None = None,
+    tinyasr: TinyAsrClient | None = None,
 ) -> Router:
     router = Router()
     pending_admin_input: dict[int, str] = {}
@@ -1295,13 +1413,25 @@ def create_router(
         )
         is_admin = _is_admin(message.from_user.id)
         prefs = _prefs(message.from_user.id)
-        chain = await gemini.registry.resolve_flash_chain(prefs.flash_model) if is_admin else []
+        if is_admin:
+            chain = (
+                await gemini.registry.resolve_polish_chain(prefs.flash_model)
+                if prefs.engine == "tinyasr_hybrid"
+                else await gemini.registry.resolve_flash_chain(prefs.flash_model)
+            )
+        else:
+            chain = []
         stats = storage.get_transcription_stats()
         cooldowns = gemini.registry.active_cooldowns() if is_admin else {}
         vocab_count = len(storage.list_vocabulary()) if is_admin else 0
         dynamic_users = storage.list_dynamic_users()
         dyn_count = len(dynamic_users)
         total_users_count = len(config.allowed_ids | {u.user_id for u in dynamic_users})
+        lang_ui = normalize_ui_lang(prefs.ui_lang)
+        if tinyasr is not None and tinyasr.is_available():
+            tinyasr_status = t(lang_ui, "status_tinyasr_ready", langs=tinyasr.supported_languages_count())
+        else:
+            tinyasr_status = t(lang_ui, "status_tinyasr_off")
         text = build_status_text(
             prefs=prefs,
             chain=chain,
@@ -1312,6 +1442,7 @@ def create_router(
             vocab_count=vocab_count,
             dynamic_users_count=dyn_count,
             total_users_count=total_users_count,
+            tinyasr_status=tinyasr_status,
         )
         await message.answer(text, parse_mode=None)
 
@@ -2180,6 +2311,7 @@ def create_router(
                 is_video_note=effective_is_video,
                 on_status=tracker.emit,
                 ui_lang=lang,
+                tinyasr=tinyasr,
             )
             job_id = storage.create_audio_job(
                 user_id=message.from_user.id,
@@ -2197,7 +2329,8 @@ def create_router(
                 user_id=message.from_user.id,
                 display_name=_format_user_profile_label(message.from_user),
             )
-            translate_target = await resolve_translation_target(result.text, prefs, gemini)
+            lang_gemini = gemini if result.key_used != "local" else None
+            translate_target = await resolve_translation_target(result.text, prefs, lang_gemini)
             effective_engine = "flash_lite" if result.fallback_used else prefs.engine
             kb = build_result_actions(
                 job_id,
@@ -2279,6 +2412,27 @@ def create_router(
                 await send_chunked_result(callback.message, result, ui_lang=lang)
                 return
 
+            if action == "yt_direct" and job.mime_type == "video/youtube":
+                await tracker.emit(t(lang, "yt_direct_status"))
+                result = await gemini.transcribe_youtube_direct(
+                    youtube_url=job.file_id,
+                    flash_selection=prefs.flash_model,
+                    on_status=tracker.emit,
+                    with_summary=False,
+                    ui_lang=lang,
+                )
+                storage.update_job_text(job_id, result.text)
+                translate_target = await resolve_translation_target(result.text, prefs, gemini)
+                kb = build_result_actions(
+                    job_id,
+                    "youtube_direct",
+                    ui_lang=lang,
+                    translate_target_lang=translate_target,
+                )
+                await tracker.cleanup()
+                await send_chunked_result(callback.message, result, reply_markup=kb, ui_lang=lang)
+                return
+
             media_bytes, effective_mime, effective_is_video = await _download_media_for_engine(
                 bot=bot,
                 file_id=job.file_id,
@@ -2311,9 +2465,11 @@ def create_router(
                 allow_fallback=allow_fb,
                 ignore_cooldown=True,
                 ui_lang=lang,
+                tinyasr=tinyasr,
             )
             storage.update_job_text(job_id, result.text)
-            translate_target = await resolve_translation_target(result.text, prefs, gemini)
+            lang_gemini = gemini if result.key_used != "local" else None
+            translate_target = await resolve_translation_target(result.text, prefs, lang_gemini)
             effective_engine = "flash_lite" if result.fallback_used else target_engine
             kb = build_result_actions(
                 job_id,
@@ -2331,50 +2487,144 @@ def create_router(
                 parse_mode=None,
             )
 
-    # --- Интерактивный текстовый ввод для админа (/users add/del, /vocab add/del) ---
+    # --- Транскрибация YouTube-ссылок (субтитры + Flash-Lite -> откат на прямой Gemini API) ---
+
+    async def _handle_youtube_link(
+        message: Message,
+        bot: Bot,
+        video_id: str,
+        canonical_url: str,
+    ) -> None:
+        if not message.from_user:
+            return
+        prefs = _prefs(message.from_user.id)
+        lang = normalize_ui_lang(prefs.ui_lang)
+        with_summary = prefs.engine == "flash_summary"
+
+        tracker = StatusTracker(bot, message.chat.id)
+        await tracker.start()
+
+        try:
+            await tracker.emit(t(lang, "yt_fetching_subtitles"))
+            yt_sub = await fetch_youtube_transcript_async(
+                video_id=video_id,
+                proxy_url=config.gemini_proxy,
+                preferred_langs=(prefs.translate_lang, lang, "ru", "en"),
+            )
+
+            if yt_sub.text:
+                logger.info(
+                    "YouTube %s: получены субтитры (lang=%s, generated=%s, chars=%d)",
+                    video_id,
+                    yt_sub.language_code or "?",
+                    yt_sub.is_generated,
+                    len(yt_sub.text),
+                )
+                result = await gemini.proofread_subtitles(
+                    raw_text=yt_sub.text,
+                    flash_selection=prefs.flash_model,
+                    on_status=tracker.emit,
+                    ui_lang=lang,
+                    with_summary=with_summary,
+                )
+                used_engine = "youtube_subtitles"
+            else:
+                logger.info(
+                    "YouTube %s: субтитры недоступны (%s) — автоматический откат на Gemini API",
+                    video_id,
+                    yt_sub.error or "unavailable",
+                )
+                await tracker.emit(t(lang, "yt_fallback_direct"))
+                result = await gemini.transcribe_youtube_direct(
+                    youtube_url=canonical_url,
+                    flash_selection=prefs.flash_model,
+                    on_status=tracker.emit,
+                    with_summary=with_summary,
+                    ui_lang=lang,
+                )
+                used_engine = "youtube_direct"
+
+            job_id = storage.create_audio_job(
+                user_id=message.from_user.id,
+                file_id=canonical_url,
+                mime_type="video/youtube",
+                is_video_note=True,
+                duration_sec=None,
+                last_text=result.text,
+                file_size=0,
+                chat_id=message.chat.id,
+                message_id=message.message_id,
+            )
+            storage.increment_transcription_stat(
+                is_video_note=True,
+                user_id=message.from_user.id,
+                display_name=_format_user_profile_label(message.from_user),
+            )
+            translate_target = await resolve_translation_target(result.text, prefs, gemini)
+            kb = build_result_actions(
+                job_id,
+                used_engine,
+                ui_lang=lang,
+                translate_target_lang=translate_target,
+            )
+            await tracker.cleanup()
+            await send_chunked_result(message, result, reply_markup=kb, ui_lang=lang)
+        except Exception as exc:
+            logger.exception("Ошибка обработки YouTube-ссылки")
+            await tracker.cleanup()
+            await message.reply(
+                t(lang, "yt_error", error=format_exc_brief(exc)),
+                parse_mode=None,
+            )
+
+    # --- Интерактивный текстовый ввод для админа (/users, /vocab) и ссылки YouTube ---
 
     @router.message(F.text)
-    async def handle_admin_text_input(message: Message) -> None:
+    async def handle_text_message(message: Message, bot: Bot) -> None:
         if not message.from_user or not message.text:
             return
-        if not _is_admin(message.from_user.id):
-            return
-        mode = pending_admin_input.pop(message.from_user.id, None)
-        if not mode:
-            return
-        lang = _lang(message.from_user.id)
 
-        if mode == "add_user":
-            await _apply_add_user(message, message.text)
-            text, kb = build_users_menu(
-                config,
-                storage.list_dynamic_users(),
-                page=0,
-                last_undo=storage.get_latest_deleted_user_undo(),
-                ui_lang=lang,
-            )
-            await message.answer(text, reply_markup=kb, parse_mode=None)
-        elif mode == "del_user_index":
-            done = await _apply_del_user_by_index(message, message.text, interactive=True)
-            if not done:
-                pending_admin_input[message.from_user.id] = "del_user_index"
+        if _is_admin(message.from_user.id):
+            mode = pending_admin_input.pop(message.from_user.id, None)
+            if mode:
+                lang = _lang(message.from_user.id)
+                if mode == "add_user":
+                    await _apply_add_user(message, message.text)
+                    text, kb = build_users_menu(
+                        config,
+                        storage.list_dynamic_users(),
+                        page=0,
+                        last_undo=storage.get_latest_deleted_user_undo(),
+                        ui_lang=lang,
+                    )
+                    await message.answer(text, reply_markup=kb, parse_mode=None)
+                elif mode == "del_user_index":
+                    done = await _apply_del_user_by_index(message, message.text, interactive=True)
+                    if not done:
+                        pending_admin_input[message.from_user.id] = "del_user_index"
+                        return
+                    text, kb = build_users_menu(
+                        config,
+                        storage.list_dynamic_users(),
+                        page=0,
+                        last_undo=storage.get_latest_deleted_user_undo(),
+                        ui_lang=lang,
+                    )
+                    await message.answer(text, reply_markup=kb, parse_mode=None)
+                elif mode == "add_vocab":
+                    await _apply_vocab_add(message, message.text)
+                    text, kb = build_vocab_menu(storage.list_vocabulary(), ui_lang=lang)
+                    await message.answer(text, reply_markup=kb, parse_mode=None)
+                elif mode == "del_vocab":
+                    await _apply_vocab_del(message, message.text)
+                    text, kb = build_vocab_menu(storage.list_vocabulary(), ui_lang=lang)
+                    await message.answer(text, reply_markup=kb, parse_mode=None)
                 return
-            text, kb = build_users_menu(
-                config,
-                storage.list_dynamic_users(),
-                page=0,
-                last_undo=storage.get_latest_deleted_user_undo(),
-                ui_lang=lang,
-            )
-            await message.answer(text, reply_markup=kb, parse_mode=None)
-        elif mode == "add_vocab":
-            await _apply_vocab_add(message, message.text)
-            text, kb = build_vocab_menu(storage.list_vocabulary(), ui_lang=lang)
-            await message.answer(text, reply_markup=kb, parse_mode=None)
-        elif mode == "del_vocab":
-            await _apply_vocab_del(message, message.text)
-            text, kb = build_vocab_menu(storage.list_vocabulary(), ui_lang=lang)
-            await message.answer(text, reply_markup=kb, parse_mode=None)
+
+        yt_match = extract_youtube_url(message.text)
+        if yt_match is not None:
+            video_id, canonical_url = yt_match
+            await _handle_youtube_link(message, bot, video_id, canonical_url)
 
     return router
 
@@ -2392,8 +2642,16 @@ async def main() -> None:
     )
     storage = Storage(config.db_path)
     storage.seed_vocabulary(config.custom_vocabulary)
+    if config.default_engine == "tinyasr_hybrid":
+        migrated_users = storage.migrate_all_users_to_engine("tinyasr_hybrid")
+        if migrated_users > 0:
+            logger.info(
+                "Однократная миграция пользователей на режим tinyasr_hybrid: обновлено %d",
+                migrated_users,
+            )
     gemini = GeminiHybridClient(config, vocab_provider=storage.list_vocabulary)
     mtproto = MtprotoMediaDownloader(config)
+    tinyasr = TinyAsrClient(config)
     session = create_custom_session(proxy_url=config.telegram_proxy, timeout=60.0)
     bot = Bot(
         token=config.bot_token,
@@ -2406,7 +2664,7 @@ async def main() -> None:
     dp.message.middleware(access_mw)
     dp.callback_query.middleware(access_mw)
     dp.include_router(
-        create_router(config, storage, gemini, mtproto=mtproto, app_version=app_version)
+        create_router(config, storage, gemini, mtproto=mtproto, app_version=app_version, tinyasr=tinyasr)
     )
 
     try:
@@ -2428,13 +2686,14 @@ async def main() -> None:
                 logger.debug("Не удалось выставить меню команд для %s: %s", uid, exc)
 
         logger.info(
-            "Запуск voice_decoding_bot ver.%s (%s) | ID из .env: %d | ID в БД: %d | резервный ключ: %s | MTProto (>20 МБ): %s | режим: %s",
+            "Запуск voice_decoding_bot ver.%s (%s) | ID из .env: %d | ID в БД: %d | резервный ключ: %s | MTProto (>20 МБ): %s | TinyASR: %s | режим: %s",
             app_version.version,
             app_version.date,
             len(config.allowed_ids),
             len(storage.list_dynamic_users()),
             "да" if config.gemini_api_key_reserve else "нет",
             "да" if config.has_mtproto else "нет",
+            f"да ({tinyasr.supported_languages_count()} яз.)" if tinyasr.is_available() else "нет",
             config.default_engine,
         )
         await dp.start_polling(bot)

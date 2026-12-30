@@ -14,6 +14,7 @@ STAT_AUDIO_KEY = "stats_audio_count"
 STAT_VIDEO_KEY = "stats_video_count"
 VOCAB_SEEDED_KEY = "vocab_seeded_v1"
 USER_STATS_SEEDED_KEY = "user_stats_seeded_v1"
+ENGINE_MIGRATED_TINYASR_KEY = "engine_migrated_tinyasr_hybrid_v1"
 MAX_VOCABULARY_TERMS = 1000
 
 
@@ -836,6 +837,33 @@ class Storage:
             ui_lang=new_ui,
             translate_lang=new_tr,
         )
+
+    def migrate_all_users_to_engine(
+        self,
+        target_engine: str,
+        migration_key: str = ENGINE_MIGRATED_TINYASR_KEY,
+    ) -> int:
+        """
+        Однократно переводит всех существующих пользователей в user_prefs на target_engine,
+        сохраняя их настройки flash_model, ui_lang и translate_lang.
+        Повторные вызовы ничего не меняют, чтобы не перезаписывать будущий ручной выбор в /model.
+        """
+        if self.get_meta(migration_key) == "1":
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE user_prefs SET engine = ?, updated_at = ? WHERE engine != ?",
+                (target_engine, now, target_engine),
+            )
+            conn.execute(
+                """
+                INSERT INTO meta (key, value) VALUES (?, '1')
+                ON CONFLICT(key) DO UPDATE SET value = '1'
+                """,
+                (migration_key,),
+            )
+            return int(cur.rowcount or 0)
 
     def list_user_ui_languages(self) -> dict[int, str]:
         with self._connect() as conn:

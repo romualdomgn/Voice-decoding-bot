@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import sqlite3
@@ -350,7 +351,7 @@ class TestConfigAndChains(unittest.TestCase):
             cfg_dup = config.load_config(dotenv_path=Path("/nonexistent/.env"))
         self.assertIsNone(cfg_dup.gemini_api_key_reserve)
 
-    def test_default_engine_is_transcribe_smart(self) -> None:
+    def test_default_engine_is_tinyasr_hybrid(self) -> None:
         try:
             import config
         except ImportError:
@@ -363,7 +364,7 @@ class TestConfigAndChains(unittest.TestCase):
         }
         with patch.dict(os.environ, env, clear=True):
             cfg = config.load_config(dotenv_path=Path("/nonexistent/.env"))
-        self.assertEqual(cfg.default_engine, "transcribe_smart")
+        self.assertEqual(cfg.default_engine, "tinyasr_hybrid")
         self.assertIsNone(cfg.gemini_api_key_reserve)
 
     def test_auto_chains_filters_image_and_diarization(self) -> None:
@@ -821,7 +822,7 @@ class TestAiogramComponents(unittest.TestCase):
         self.assertNotIn("Статус бота", user_text)
         self.assertNotIn("Режим:", user_text)
         self.assertNotIn("Резерв Flash-Lite", user_text)
-        self.assertNotIn("Цепочка Flash-Lite", user_text)
+        self.assertNotIn("Цепочка Flash / Lite", user_text)
         self.assertNotIn("Словарь терминов", user_text)
         self.assertNotIn("Админ-инфо", user_text)
         self.assertNotIn("Резервный Gemini API key", user_text)
@@ -1724,6 +1725,375 @@ class TestLogSecurity(unittest.TestCase):
         self.assertNotIn("p2ssw0rd", cfg_repr)
         self.assertIn("p4ssw0rd", cfg.secret_values())
         self.assertIn("p2ssw0rd", cfg.secret_values())
+
+
+class TestTinyAsrHybrid(unittest.TestCase):
+    def test_parse_tinyasr_jsonl_with_paragraphs(self) -> None:
+        from tinyasr_client import parse_tinyasr_jsonl
+
+        raw = (
+            '{"type":"meta","language":"ru","prob":0.985,"model":"en-ru-uk.tzf","no_speech":false}\n'
+            '{"type":"chunk","words":[{"text":"Привет,"},{"text":"мир."},{"text":"\\n\\n","join":true},{"text":"Второй"},{"text":"абзац."}]}\n'
+        )
+        res = parse_tinyasr_jsonl(raw)
+        self.assertEqual(res.language, "ru")
+        self.assertAlmostEqual(res.prob, 0.985, places=3)
+        self.assertFalse(res.no_speech)
+        self.assertEqual(res.text, "Привет, мир.\n\nВторой абзац.")
+
+    def test_polish_transcript_and_hybrid_fallbacks(self) -> None:
+        try:
+            from config import Config
+            from gemini_client import GeminiHybridClient, TranscriptionResult
+            from main import run_engine
+            from tinyasr_client import TinyAsrResult
+        except ImportError:
+            self.skipTest("dependencies not installed")
+
+        cfg = Config(
+            bot_token="t",
+            gemini_api_key="PRIMARY_KEY",
+            admin_ids=frozenset({1}),
+            user_ids=frozenset(),
+            allowed_ids=frozenset({1}),
+            default_engine="tinyasr_hybrid",
+            gemini_models="gemini-3.5-flash-lite",
+            custom_vocabulary=(),
+            telegram_proxy=None,
+            gemini_proxy=None,
+            llm_timeout_seconds=30.0,
+            llm_auto_timeout_seconds=15.0,
+            model_cache_ttl_seconds=3600,
+            db_path=Path("data/voice_bot.db"),
+        )
+
+        async def _run() -> None:
+            client = GeminiHybridClient(cfg, vocab_provider=lambda: ["Outline", "Codex", "ММК"])
+            fake_tiny = MagicMock()
+            fake_tiny.is_available.return_value = True
+            fake_tiny.min_lang_prob = 0.55
+            statuses: list[str] = []
+
+            async def _on_status(msg: str) -> None:
+                statuses.append(msg)
+
+            fake_tiny.transcribe = AsyncMock(
+                return_value=TinyAsrResult(
+                    text="В IT в аутлайн через кодекс.",
+                    language="ru",
+                    prob=0.97,
+                    model="en-ru-uk.tzf",
+                )
+            )
+            # 1a) Proofreading starts with gemini-3.5-flash
+            resp_ok = MagicMock()
+            resp_ok.status_code = 200
+            resp_ok.json.return_value = {
+                "candidates": [{"content": {"parts": [{"text": "Войти в Outline через Codex."}]}}]
+            }
+            with patch.object(client, "_post_with_wait_status", AsyncMock(return_value=resp_ok)) as mock_post:
+                r1 = await run_engine(
+                    gemini=client,
+                    engine="tinyasr_hybrid",
+                    flash_model="gemini-3.5-flash-lite",
+                    media_bytes=b"ogg",
+                    mime_type="audio/ogg",
+                    is_video_note=False,
+                    on_status=_on_status,
+                    tinyasr=fake_tiny,
+                )
+                self.assertEqual(r1.text, "Войти в Outline через Codex.")
+                self.assertFalse(r1.fallback_used)
+                first_url = mock_post.await_args.args[0]
+                self.assertIn("/models/gemini-3.5-flash:generateContent", first_url)
+                sent_prompt = mock_post.await_args.args[1]["contents"][0]["parts"][0]["text"]
+                self.assertIn("Outline, Codex, ММК", sent_prompt)
+
+            # 1b) If gemini-3.5-flash is unavailable (429), falls back to Flash-Lite
+            resp_429 = MagicMock()
+            resp_429.status_code = 429
+            resp_429.text = '{"error":{"message":"quota"}}'
+            resp_lite_ok = MagicMock()
+            resp_lite_ok.status_code = 200
+            resp_lite_ok.json.return_value = {
+                "candidates": [{"content": {"parts": [{"text": "Войти в Outline через Codex (Lite)."}]}}]
+            }
+            with patch.object(
+                client,
+                "_post_with_wait_status",
+                AsyncMock(side_effect=[resp_429, resp_lite_ok]),
+            ) as mock_fb_post:
+                r1b = await run_engine(
+                    gemini=client,
+                    engine="tinyasr_hybrid",
+                    flash_model="gemini-3.5-flash-lite",
+                    media_bytes=b"ogg",
+                    mime_type="audio/ogg",
+                    is_video_note=False,
+                    on_status=_on_status,
+                    tinyasr=fake_tiny,
+                )
+                self.assertEqual(r1b.text, "Войти в Outline через Codex (Lite).")
+                self.assertEqual(mock_fb_post.await_count, 2)
+                self.assertIn("/models/gemini-3.5-flash:generateContent", mock_fb_post.await_args_list[0].args[0])
+                self.assertIn("/models/gemini-3.5-flash-lite:generateContent", mock_fb_post.await_args_list[1].args[0])
+                self.assertTrue(client.registry.is_on_cooldown("gemini-3.5-flash"))
+
+            with patch.object(client, "polish_transcript_text", AsyncMock(side_effect=RuntimeError("429 quota"))):
+                r2 = await run_engine(
+                    gemini=client,
+                    engine="tinyasr_hybrid",
+                    flash_model="gemini-3.5-flash-lite",
+                    media_bytes=b"ogg",
+                    mime_type="audio/ogg",
+                    is_video_note=False,
+                    on_status=_on_status,
+                    tinyasr=fake_tiny,
+                )
+                self.assertEqual(r2.text, "В IT в аутлайн через кодекс.")
+                self.assertTrue(r2.fallback_used)
+                self.assertEqual(r2.key_used, "local")
+
+            fake_tiny.transcribe = AsyncMock(
+                return_value=TinyAsrResult(
+                    text="?",
+                    language="ru",
+                    prob=0.20,
+                    model="en-ru-uk.tzf",
+                )
+            )
+            cloud_res = TranscriptionResult(text="Облачная расшифровка", model_label="gemini-3.5-transcribe (smart)")
+            with patch.object(client, "transcribe_dedicated", AsyncMock(return_value=cloud_res)) as mock_cloud:
+                r3 = await run_engine(
+                    gemini=client,
+                    engine="tinyasr_hybrid",
+                    flash_model="gemini-3.5-flash-lite",
+                    media_bytes=b"ogg",
+                    mime_type="audio/ogg",
+                    is_video_note=False,
+                    on_status=_on_status,
+                    tinyasr=fake_tiny,
+                )
+                self.assertEqual(r3.text, "Облачная расшифровка")
+                mock_cloud.assert_awaited_once()
+
+            await client.close()
+
+        asyncio.run(_run())
+
+
+    def test_one_time_migration_of_existing_users_to_tinyasr_hybrid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Storage(Path(tmp) / "migrate.db")
+            db.save_user_prefs(101, "transcribe_smart", "auto_lite", ui_lang="ru", translate_lang="en")
+            db.save_user_prefs(102, "flash_lite", "gemini-2.5-flash-lite", ui_lang="en", translate_lang="de")
+            db.save_user_prefs(103, "transcribe_diarize", "auto_lite")
+            db.save_user_prefs(104, "tinyasr_hybrid", "auto_lite")
+
+            updated = db.migrate_all_users_to_engine("tinyasr_hybrid")
+            self.assertEqual(updated, 3)
+
+            p101 = db.get_user_prefs(101, "tinyasr_hybrid", "auto_lite")
+            p102 = db.get_user_prefs(102, "tinyasr_hybrid", "auto_lite")
+            p103 = db.get_user_prefs(103, "tinyasr_hybrid", "auto_lite")
+            self.assertEqual((p101.engine, p101.ui_lang, p101.translate_lang), ("tinyasr_hybrid", "ru", "en"))
+            self.assertEqual((p102.engine, p102.flash_model, p102.ui_lang, p102.translate_lang), ("tinyasr_hybrid", "gemini-2.5-flash-lite", "en", "de"))
+            self.assertEqual(p103.engine, "tinyasr_hybrid")
+
+            # Manual switch afterwards is NOT overwritten on next startup
+            db.save_user_prefs(102, "transcribe_diarize", "gemini-2.5-flash-lite")
+            updated_again = db.migrate_all_users_to_engine("tinyasr_hybrid")
+            self.assertEqual(updated_again, 0)
+            self.assertEqual(db.get_user_prefs(102, "tinyasr_hybrid", "auto_lite").engine, "transcribe_diarize")
+
+
+class TestYouTubeSupport(unittest.TestCase):
+    def test_extract_youtube_url_variants(self) -> None:
+        from youtube_utils import extract_youtube_url
+
+        cases = [
+            ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+            ("Посмотри это: https://youtu.be/dQw4w9WgXcQ?t=42.", "dQw4w9WgXcQ"),
+            ("https://m.youtube.com/watch?si=abc&v=aBcDeFgHiJ1&feature=share", "aBcDeFgHiJ1"),
+            ("https://www.youtube.com/shorts/1234567890_", "1234567890_"),
+            ("https://youtube.com/live/AbCdEfGhIj-?feature=shared", "AbCdEfGhIj-"),
+            ("https://www.youtube.com/embed/ZzYyXxWwVv0)", "ZzYyXxWwVv0"),
+        ]
+        for raw, expected_id in cases:
+            res = extract_youtube_url(raw)
+            self.assertIsNotNone(res, f"Failed to parse: {raw}")
+            assert res is not None
+            self.assertEqual(res[0], expected_id)
+            self.assertEqual(res[1], f"https://www.youtube.com/watch?v={expected_id}")
+
+        for invalid in (
+            "",
+            "Просто текст без ссылки",
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/@channel",
+            "https://www.youtube.com/watch?v=short",
+        ):
+            self.assertIsNone(extract_youtube_url(invalid), f"Should ignore: {invalid}")
+
+    def test_split_text_for_proofreading_preserves_content(self) -> None:
+        from youtube_utils import split_text_for_proofreading
+
+        self.assertEqual(split_text_for_proofreading("  Привет   мир  ", max_chars=100), ["Привет мир"])
+
+        text = "Первое предложение. " * 60
+        chunks = split_text_for_proofreading(text, max_chars=250)
+        self.assertGreater(len(chunks), 3)
+        for ch in chunks:
+            self.assertLessEqual(len(ch), 250)
+        self.assertEqual(" ".join(chunks), " ".join(text.split()))
+
+    def test_select_best_transcript_prefers_original_manual_over_translated(self) -> None:
+        from types import SimpleNamespace
+        from youtube_utils import _select_best_transcript, _snippets_to_clean_text
+
+        tr_ru_manual = SimpleNamespace(language_code="ru", is_generated=False)
+        tr_en_manual = SimpleNamespace(language_code="en", is_generated=False)
+        tr_en_auto = SimpleNamespace(language_code="en", is_generated=True)
+
+        tr_ru_auto = SimpleNamespace(language_code="ru", is_generated=True)
+        tr_de_manual = SimpleNamespace(language_code="de", is_generated=False)
+
+        # Английский ролик: ручные en + перевод ru, авто en -> берём ручные en (оригинал)
+        picked = _select_best_transcript([tr_ru_manual, tr_en_manual, tr_en_auto], preferred_langs=("ru", "en"))
+        self.assertIs(picked, tr_en_manual)
+
+        # Русский ролик: авто ru + ручной перевод ТОЛЬКО на en (или en+de) -> берём авто ru, а не перевод en
+        picked_ru_vs_en = _select_best_transcript([tr_en_manual, tr_ru_auto], preferred_langs=("ru", "en"))
+        self.assertIs(picked_ru_vs_en, tr_ru_auto)
+
+        picked_ru_vs_multi = _select_best_transcript([tr_en_manual, tr_de_manual, tr_ru_auto], preferred_langs=("ru", "en"))
+        self.assertIs(picked_ru_vs_multi, tr_ru_auto)
+
+        # Несколько автодорожек (auto-dubbing en + ru): выбираем ru по preferred_langs
+        picked_autodub = _select_best_transcript([tr_en_manual, tr_en_auto, tr_ru_auto], preferred_langs=("ru", "en"))
+        self.assertIs(picked_autodub, tr_ru_auto)
+
+        # Русский ролик: ручные ru + en, авто ru -> берём ручные ru
+        picked_ru_manual = _select_best_transcript([tr_en_manual, tr_ru_manual, tr_ru_auto], preferred_langs=("ru", "en"))
+        self.assertIs(picked_ru_manual, tr_ru_manual)
+
+        # Только ручные дорожки без автосубтитров -> приоритет по preferred_langs
+        picked_manual_only = _select_best_transcript([tr_en_manual, tr_ru_manual], preferred_langs=("ru", "en"))
+        self.assertIs(picked_manual_only, tr_ru_manual)
+
+        picked2 = _select_best_transcript([tr_en_auto], preferred_langs=("ru", "en"))
+        self.assertIs(picked2, tr_en_auto)
+
+        v1_snips = [SimpleNamespace(text="Hello &amp; welcome"), SimpleNamespace(text="to\nPython")]
+        v0_snips = [{"text": "Привет"}, {"text": "мир &quot;1&quot;"}]
+        self.assertEqual(_snippets_to_clean_text(v1_snips), "Hello & welcome to Python")
+        self.assertEqual(_snippets_to_clean_text(v0_snips), 'Привет мир "1"')
+
+    def test_about_text_has_blank_line_between_sentences_and_manual_has_youtube_and_tinyasr(self) -> None:
+        from i18n import t
+
+        about_ru = t("ru", "about_text_html", version_footer="Last update 30.12.2026, ver.1.7.16")
+        self.assertIn(
+            '<a href="https://github.com/romualdomgn/Voice-decoding-bot">https://github.com/romualdomgn/Voice-decoding-bot</a>.\n\nПредложения по улучшению',
+            about_ru,
+        )
+
+        about_en = t("en", "about_text_html", version_footer="Last update 30.12.2026, ver.1.7.16")
+        self.assertIn(
+            '<a href="https://github.com/romualdomgn/Voice-decoding-bot">https://github.com/romualdomgn/Voice-decoding-bot</a>.\n\nSend suggestions',
+            about_en,
+        )
+
+        for lang in ("ru", "en"):
+            manual = t(lang, "manual_text")
+            self.assertIn("YouTube", manual)
+            self.assertIn("TinyASR", manual)
+            self.assertNotIn("/users", manual)
+            self.assertNotIn("/vocab", manual)
+
+    def test_youtube_proofread_and_direct_gemini_client(self) -> None:
+        try:
+            import httpx
+            from config import Config
+            from gemini_client import GeminiHybridClient
+        except ImportError:
+            self.skipTest("httpx or dotenv not installed")
+
+        seen_payloads: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            seen_payloads.append(body)
+            parts = body["contents"][0]["parts"]
+            if any("fileData" in p for p in parts):
+                return httpx.Response(
+                    200,
+                    json={"candidates": [{"content": {"parts": [{"text": "Direct Gemini transcript"}]}}]},
+                )
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "Вычитанный текст субтитров."}]}}]},
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Config(
+                bot_token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456",
+                gemini_api_key="AIzaPrimaryKey12345678901234567890",
+                admin_ids=frozenset({1}),
+                user_ids=frozenset(),
+                allowed_ids=frozenset({1}),
+                default_engine="tinyasr_hybrid",
+                gemini_models="gemini-3.5-flash-lite",
+                custom_vocabulary=("ММК",),
+                telegram_proxy=None,
+                gemini_proxy=None,
+                llm_timeout_seconds=60.0,
+                llm_auto_timeout_seconds=30.0,
+                model_cache_ttl_seconds=3600,
+                db_path=Path(tmp) / "test.db",
+            )
+
+            async def _run() -> None:
+                client = GeminiHybridClient(cfg)
+                await client.http.aclose()
+                client.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+                client.registry._http = client.http
+                try:
+                    res_sub = await client.proofread_subtitles(
+                        raw_text="привет это тестовые субтитры ммк",
+                        flash_selection="gemini-3.5-flash-lite",
+                    )
+                    self.assertEqual(res_sub.text, "Вычитанный текст субтитров.")
+                    self.assertIn("ММК", seen_payloads[0]["contents"][0]["parts"][0]["text"])
+
+                    res_direct = await client.transcribe_youtube_direct(
+                        youtube_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                        flash_selection="gemini-3.5-flash-lite",
+                    )
+                    self.assertEqual(res_direct.text, "Direct Gemini transcript")
+                    direct_parts = seen_payloads[1]["contents"][0]["parts"]
+                    self.assertEqual(
+                        direct_parts[0],
+                        {"fileData": {"fileUri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}},
+                    )
+                finally:
+                    await client.close()
+
+            asyncio.run(_run())
+
+    def test_youtube_result_actions_buttons(self) -> None:
+        try:
+            from main import build_result_actions
+        except ImportError:
+            self.skipTest("aiogram not installed")
+
+        kb_sub = build_result_actions("job1", "youtube_subtitles", ui_lang="ru", translate_target_lang="en")
+        callbacks_sub = [btn.callback_data for row in kb_sub.inline_keyboard for btn in row]
+        self.assertEqual(callbacks_sub, ["act:job1:summary", "act:job1:yt_direct", "act:job1:tr:en"])
+
+        kb_dir = build_result_actions("job2", "youtube_direct", ui_lang="en", translate_target_lang=None)
+        callbacks_dir = [btn.callback_data for row in kb_dir.inline_keyboard for btn in row]
+        self.assertEqual(callbacks_dir, ["act:job2:summary"])
 
 
 if __name__ == "__main__":

@@ -1,11 +1,15 @@
 # Voice Decoding Bot (`voice_decoding_bot`)
 
-Гибридный Telegram-бот на Python 3.12 (`aiogram 3`, `Telethon`, `httpx`, `ffmpeg`, `SQLite WAL`) для расшифровки голосовых сообщений (`voice`), аудиофайлов (`audio`), видео-«кружочков» (`video_note`) и **обычных видео (`video`, включая файлы тяжелее 20 МБ до 2 ГБ)** через **Gemini 3.5 Transcribe** (по умолчанию) с автоматическим резервированием через **резервный API-ключ (`GEMINI_API_KEY_RESERVE`)**, переходом на **`Gemini Flash-Lite`** и встроенным переводчиком.
+Гибридный Telegram-бот на Python 3.12 (`aiogram 3`, `Telethon`, `httpx`, `ffmpeg`, `youtube-transcript-api`, `SQLite WAL`, локальный **`TinyASR`**) для расшифровки голосовых сообщений (`voice`), аудиофайлов (`audio`), видео-«кружочков» (`video_note`), **обычных видео (`video`, включая файлы тяжелее 20 МБ до 2 ГБ)** и **ссылок на видео YouTube** через гибридную связку по умолчанию **TinyASR + Gemini 3.5 Flash / Flash-Lite + резерв Transcribe 3.5** (локальное распознавание на CPU сервера + обязательная вычитка и сверка словаря `/vocab` через `gemini-3.5-flash` с переходом на `Flash-Lite` и откатом на сырой текст `TinyASR` при сбое LLM, а при сбое самого `TinyASR` — автоматический переход на облачную `Gemini 3.5 Transcribe`), с резервным API-ключом (`GEMINI_API_KEY_RESERVE`) и встроенным переводчиком.
 
 ## Возможности
 
-- **Гибридный движок с резервным API-ключом:**
-  - `🎙️ Transcribe 3.5 (Smart)` *(по умолчанию для новых пользователей)* — специализированная ASR-модель `gemini-3.5-transcribe` (Interactions API): высокая точность на русском и смешанной речи, автоматическое удаление слов-паразитов и оговорок, поддержка словаря терминов (`/vocab`).
+- **Гибридный движок (локальный TinyASR + облачный Gemini с резервным API-ключом):**
+  - `🤖 TinyASR + Flash / Lite (Гибрид)` *(режим по умолчанию для новых пользователей; при первом запуске после обновления все существующие пользователи в SQLite однократно переводятся на него с сохранением возможности переключения в `/model`)*:
+    1. **Локальная расшифровка (`TinyASR`):** `/opt/tinyasr/tinyasr_cli` на CPU сервера определяет язык (`tinylid`, 36 языковых кодов/вариантов на базе 10 моделей), отсекает тишину/шум (`Silero VAD`), расставляет пунктуацию и абзацы (`tinypar`), учитывает словарь `/vocab` (context biasing) и работает через очередь `asyncio.Semaphore(1)` (контроль пика RAM ~105 МиБ).
+    2. **Обязательная текстовая вычитка (`gemini-3.5-flash` → `Flash-Lite`):** готовый текст (независимо от совпадения с языком перевода) вычитывается строго на языке оригинала для исправления омофонов, регистра брендов и строгой сверки терминов `/vocab`. Сначала запрашивается `gemini-3.5-flash` (основной → резервный API-ключ); если модель недоступна (`429`/`403`/`404`/`5xx`/таймаут), она ставится на cooldown и бот автоматически переключается на цепочку `Flash-Lite` (`gemini-3.5-flash-lite` и далее).
+    3. **Многоуровневый откат:** если все LLM недоступны (нет квот, сети или ключей), бот сразу отдаёт в чат готовый текст после `TinyASR`; если сам `TinyASR` не нашёл речь, вернул низкую уверенность языка (`prob < TINYASR_MIN_LANG_PROB`) или завершился с ошибкой — аудио автоматически уходит в облачную цепочку `Gemini 3.5 Transcribe (Smart)` → `Flash-Lite`.
+  - `🎙️ Transcribe 3.5 (Smart)` — специализированная облачная ASR-модель `gemini-3.5-transcribe` (Interactions API): высокая точность на русском и смешанной речи, автоматическое удаление слов-паразитов и оговорок, поддержка словаря терминов (`/vocab`).
   - `📝 Transcribe 3.5 (Дословно)` — дословная расшифровка (`verbatim`) со словарём терминов.
   - `👥 Transcribe 3.5 (По спикерам)` — дословная расшифровка с диаризацией (`diarization_mode="speaker"`) и форматированием диалога по репликам.
   - `⚡ Flash-Lite` — быстрая и экономичная расшифровка через `generateContent` (автоцепочки `auto_lite` / `auto`, фильтрация только линейки Flash/Flash-Lite без топовых `pro`/`ultra`/`Gemini 4` и графических моделей `image`/`nano-banana`, cooldown проблемных моделей).
@@ -14,6 +18,11 @@
   - Файлы до 20 МБ скачиваются через стандартный Telegram Bot API (`aiogram`).
   - Файлы тяжелее 20 МБ (при заданных `TELEGRAM_API_ID` и `TELEGRAM_API_HASH`) автоматически скачиваются по MTProto (`Telethon`, авторизация строго по `TELEGRAM_BOT_TOKEN` без доступа к личному аккаунту) напрямую во временный файл на диске **максимальными чанками по 512 КБ в 4 параллельных потока** (`MTPROTO_DOWNLOAD_WORKERS`, с откатом на 1 поток 512 КБ и живым прогрессом в `StatusTracker`). В логах `journalctl` фиксируется реальная скорость загрузки (МБ/с) и активность C-ускорения `cryptg`.
   - `ffmpeg` сразу извлекает с диска лёгкую аудиодорожку (WAV 16 кГц mono до ~7,5 мин; MP3 64 кбит/с до ~38 мин; OGG Opus 24/16 кбит/с для записей свыше часа), после чего исходное тяжёлое видео мгновенно удаляется, не нагружая оперативную память VPS.
+- **Расшифровка публичных видео YouTube по ссылке (без скачивания на диск VPS):**
+  - Поддерживаются ссылки `youtube.com/watch`, `youtu.be/`, `youtube.com/shorts/`, `youtube.com/live/` и `youtube.com/embed/`.
+  - **Основной путь (быстро и для длинных роликов):** модуль `youtube_utils.py` получает субтитры через `youtube-transcript-api` (с приоритетом субтитров на языке оригинала — ручных на языке речи, иначе оригинальных автосубтитров без подмены на сторонний перевод, с поддержкой `GEMINI_PROXY`), после чего `Gemini Flash-Lite` вычитывает текст с учётом словаря `/vocab` — восстанавливает пунктуацию, абзацы и исправляет опечатки автосубтитров (длинные ролики автоматически разбиваются на части по 10 000 символов без обрезки ответа).
+  - **Автоматический откат (fallback):** если субтитры отключены или недоступны, бот автоматически передаёт ссылку напрямую в Gemini API (`fileData.fileUri`) через уже настроенный `GEMINI_PROXY` и резервный ключ `GEMINI_API_KEY_RESERVE`.
+  - Под результатом доступны кнопки `📋 Саммари`, `🎬 Через Gemini (видео)` (для повторной расшифровки напрямую, если субтитры не устроили) и автоматическая кнопка перевода из `/settings`.
 - **Перевод расшифрованного текста и раздел `/settings` (кнопка `🌐 Настройки` / `🌐 Settings`):**
   - **По умолчанию:** язык бота — **Русский**, язык перевода — **Русский**.
   - **Язык интерфейса бота (2):** `🇷🇺 Русский` и `🇬🇧 English` — переключаются сообщения, кнопки, нижняя клавиатура, меню команд `/` и статусы обработки.
@@ -52,10 +61,14 @@
 ├── log_security.py       # Маскирование токенов, API-ключей, API_HASH и паролей прокси в логах и traceback
 ├── network.py            # AiohttpSession (IPv4, DNS cache, Keep-Alive, SOCKS5 rdns=False, silent middleware)
 ├── mtproto_downloader.py # Ленивый Telethon-клиент для скачивания файлов >20 МБ (до 2 ГБ) + ffmpeg на диске
+├── youtube_utils.py      # Парсинг YouTube-ссылок, получение субтитров (youtube-transcript-api) и нарезка для вычитки
 ├── audio_utils.py        # Извлечение аудио с диска/памяти через ffmpeg (WAV 16 кГц -> MP3 64k -> OGG Opus)
 ├── storage.py            # SQLite WAL (user_prefs, audio_jobs, user_stats, allowed_users, deleted_users_undo, access_requests, vocabulary, meta)
-├── model_registry.py     # Динамический список Flash/Flash-Lite моделей Gemini, auto_lite/auto, per-key cooldown
-├── gemini_client.py      # httpx REST-клиент: Primary/Reserve key failover, Transcribe 3.5, Flash-Lite, перевод
+├── model_registry.py     # Динамический список Flash/Flash-Lite моделей Gemini, auto_lite/auto, цепочка вычитки (gemini-3.5-flash -> Flash-Lite), per-key cooldown
+├── tinyasr_client.py     # Async-обёртка над /opt/tinyasr/tinyasr_cli (семафор 1 слот, JSONL-парсер, /vocab)
+├── tinyasr/
+│   └── tinyasr_cli.c     # Исходник C-утилиты поверх libtinyasr.a (tinylid + tinypar + context biasing)
+├── gemini_client.py      # httpx REST-клиент: Primary/Reserve key failover, Transcribe 3.5, Flash-Lite, вычитка текста, перевод
 ├── i18n.py               # Локализация интерфейса (RU/EN, по умолчанию RU), 9 языков перевода и определение языка
 ├── version_info.py       # Автоверсионирование (SHA-256 + mtime .py-файлов, data/.version_state.json)
 ├── main.py               # aiogram 3: AccessMiddleware, StatusTracker, /start, /model, /settings, /status, /manual, /about, /users, /vocab
@@ -78,7 +91,13 @@
 - `MTPROTO_DOWNLOAD_WORKERS` — число параллельных 512 КБ потоков скачивания MTProto (по умолчанию `4`, допустимо от `1` до `8`).
 - `GEMINI_API_KEY` — основной ключ Google AI Studio.
 - `GEMINI_API_KEY_RESERVE` — опциональный резервный ключ из другого проекта Google Cloud.
-- `DEFAULT_ENGINE` — режим по умолчанию (`transcribe_smart`, `transcribe_verbatim`, `transcribe_diarize`, `flash_lite`, `flash_summary`).
+- `DEFAULT_ENGINE` — режим по умолчанию (по умолчанию `tinyasr_hybrid`; также доступны `transcribe_smart`, `transcribe_verbatim`, `transcribe_diarize`, `flash_lite`, `flash_summary`). При первом запуске с `tinyasr_hybrid` все ранее сохранённые пользователи в `user_prefs` однократно переводятся на `tinyasr_hybrid` (флаг `engine_migrated_tinyasr_hybrid_v1` в таблице `meta`).
+- `TINYASR_ENABLED` — включение локального движка TinyASR (`true` / `false`, по умолчанию `true`).
+- `TINYASR_BIN` — путь к скомпилированному бинарнику CLI (по умолчанию `/opt/tinyasr/tinyasr_cli`).
+- `TINYASR_MODELS_DIR` — каталог с распакованными моделями `.tzf`, `silero_vad.onnx`, `tinylid.bin`, `tinypar.tpar` и `lang_map.tsv` (по умолчанию `/opt/tinyasr/models`).
+- `TINYASR_BEAM` — ширина beam search (`0` — по умолчанию `beam=4`; `1` — быстрый greedy).
+- `TINYASR_MIN_LANG_PROB` — минимальная уверенность автодетекта языка `tinylid` (по умолчанию `0.55`), ниже которой бот откатывается на облачный Gemini.
+- `TINYASR_TIMEOUT_SECONDS` — таймаут локальной расшифровки одного файла в секундах (по умолчанию `300`).
 - `GEMINI_MODELS` — `auto_lite` (по умолчанию), `auto` или конкретная модель Flash/Lite.
 - `CUSTOM_VOCABULARY` — начальный словарь терминов через запятую (импортируется в SQLite при первом запуске).
 - `TELEGRAM_PROXY` / `GEMINI_PROXY` — опциональный SOCKS5/HTTP прокси (например, `socks5://127.0.0.1:49000` для Cloudflare WARP).
@@ -104,11 +123,11 @@ cd /opt/voice_decoding_bot
 unzip -o /opt/voice_decoding_bot/voice_decoding_bot.zip -d /opt/voice_decoding_bot
 rm -f /opt/voice_decoding_bot/voice_decoding_bot.zip
 
-# Установить новые зависимости (telethon, python-socks)
+# Установить новые зависимости (telethon, python-socks, youtube-transcript-api, PySocks)
 ./venv/bin/pip install -r requirements.txt
 
 # Проверить синтаксис и прогнать юнит-тесты
-./venv/bin/python -m py_compile version_info.py i18n.py log_security.py config.py network.py audio_utils.py mtproto_downloader.py storage.py model_registry.py gemini_client.py main.py
+./venv/bin/python -m py_compile version_info.py youtube_utils.py i18n.py log_security.py config.py network.py audio_utils.py mtproto_downloader.py storage.py model_registry.py gemini_client.py tinyasr_client.py main.py
 ./venv/bin/python -m unittest discover -s tests -v
 
 # Перезапустить сервис и проверить логи

@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from audio_utils import convert_media_for_transcribe
+from youtube_utils import split_text_for_proofreading
 from config import Config
 from i18n import normalize_translate_lang, strip_speaker_labels, t, translate_lang_info
 from log_security import redact_secrets
@@ -79,6 +80,37 @@ PROMPT_SUMMARY_TEXT = (
     "Сделай краткое и структурированное резюме (TL;DR) этой расшифровки голосового сообщения "
     "на языке оригинала: 3–6 конкретных буллитов с главными тезисами, цифрами и задачами. "
     "Без воды и вступлений."
+)
+
+PROMPT_POLISH_TRANSCRIPT = (
+    "You are an accurate speech-to-text proofreader. "
+    "Proofread the transcript below in its ORIGINAL language (NEVER translate it into another language). "
+    "Fix speech recognition errors, homophones, misheard words using surrounding context, "
+    "capitalization of proper nouns and brands, and minor punctuation flaws. "
+    "Preserve the exact meaning, facts, numbers, tone, and paragraph breaks without rewriting or summarizing. "
+    "Return ONLY the corrected transcript with no introductions or comments."
+)
+
+PROMPT_PROOFREAD_SUBTITLES = (
+    "Вычитай и приведи в читаемый вид эти сырые субтитры YouTube на языке оригинала (НЕ переводи). "
+    "Расставь знаки препинания, заглавные буквы и разбей текст на логические абзацы. "
+    "Исправь очевидные ошибки автоматического распознавания и омофоны, убери технические метки вроде [музыка]/[Music], "
+    "при этом полностью сохрани смысл, все факты, имена, цифры и термины. "
+    "Не сокращай текст и не добавляй вступлений или комментариев от себя — верни только вычитанный текст."
+)
+
+PROMPT_TRANSCRIBE_YOUTUBE_DIRECT = (
+    "Сделай аккуратную текстовую расшифровку речи из этого видео YouTube на языке оригинала: "
+    "убери слова-паразиты, заминки и оговорки, сохранив точный смысл, цифры и термины. "
+    "Расставь знаки препинания и разбей на абзацы. "
+    "Не добавляй вступлений и комментариев от себя — верни только текст."
+)
+
+PROMPT_TRANSCRIBE_YOUTUBE_DIRECT_SUMMARY = (
+    "Обработай речь из этого видео YouTube на языке оригинала и верни строго два блока:\n"
+    "1) Краткое резюме — 3–6 конкретных пунктов с главными мыслями и выводами.\n"
+    "2) Полная расшифровка — аккуратный текст речи с пунктуацией и абзацами.\n"
+    "Не добавляй лишних комментариев от себя."
 )
 
 _RESPONSE_CONTAINERS = (
@@ -277,8 +309,14 @@ class GeminiHybridClient:
         fallback_used: bool = False,
         ui_lang: str = "ru",
         max_output_tokens: int = 8192,
+        chain_override: list[str] | None = None,
+        read_timeout_override: float | None = None,
     ) -> TranscriptionResult:
-        chain = await self.registry.resolve_flash_chain(flash_selection)
+        chain = (
+            list(chain_override)
+            if chain_override
+            else await self.registry.resolve_flash_chain(flash_selection)
+        )
         # Для каждой модели сначала пробуем основной ключ, затем резервный (если задан).
         all_candidates = [
             (key_id, api_key, model_id)
@@ -299,6 +337,8 @@ class GeminiHybridClient:
             if has_alternatives
             else self.config.llm_timeout_seconds
         )
+        if read_timeout_override is not None:
+            read_timeout = max(read_timeout, read_timeout_override)
         max_attempts_per_candidate = 1 if has_alternatives else 2
         last_error = "Неизвестная ошибка Gemini API"
 
@@ -727,6 +767,96 @@ class GeminiHybridClient:
         parts = [{"text": f"{PROMPT_SUMMARY_TEXT}\n\n---\n{transcript_text}"}]
         return await self._call_flash_chain(flash_selection, parts, on_status, ui_lang=ui_lang)
 
+    async def proofread_subtitles(
+        self,
+        raw_text: str,
+        flash_selection: str,
+        on_status: StatusCallback | None = None,
+        ui_lang: str = "ru",
+        with_summary: bool = False,
+        chunk_max_chars: int = 10000,
+    ) -> TranscriptionResult:
+        chunks = split_text_for_proofreading(raw_text, max_chars=chunk_max_chars)
+        if not chunks:
+            raise RuntimeError("Субтитры YouTube оказались пустыми.")
+
+        prompt = PROMPT_PROOFREAD_SUBTITLES
+        vocab = self.get_vocabulary()
+        if vocab:
+            prompt = f"{prompt}\nУчитывай правильное написание терминов: {', '.join(vocab[:100])}."
+
+        cleaned_parts: list[str] = []
+        last_result: TranscriptionResult | None = None
+        total = len(chunks)
+
+        for idx, chunk in enumerate(chunks, start=1):
+            if on_status:
+                if total == 1:
+                    await on_status(t(ui_lang, "yt_proofread_single"))
+                else:
+                    await on_status(t(ui_lang, "yt_proofread_chunk", part=idx, total=total))
+            parts = [{"text": f"{prompt}\n\n---\n{chunk}"}]
+            res = await self._call_flash_chain(
+                flash_selection,
+                parts,
+                on_status=on_status if total == 1 else None,
+                ui_lang=ui_lang,
+                read_timeout_override=max(self.config.llm_timeout_seconds, 90.0),
+            )
+            cleaned_parts.append(res.text.strip())
+            last_result = res
+
+        combined_text = "\n\n".join(p for p in cleaned_parts if p).strip()
+        if with_summary and combined_text:
+            if on_status:
+                await on_status(t(ui_lang, "reprocess_summary_status"))
+            summary_res = await self.summarize_text(
+                combined_text[:60000],
+                flash_selection=flash_selection,
+                on_status=None,
+                ui_lang=ui_lang,
+            )
+            combined_text = f"{summary_res.text.strip()}\n\n---\n\n{combined_text}"
+
+        assert last_result is not None
+        return TranscriptionResult(
+            text=combined_text,
+            model_label=last_result.model_label,
+            fallback_used=False,
+            key_used=last_result.key_used,
+        )
+
+    async def transcribe_youtube_direct(
+        self,
+        youtube_url: str,
+        flash_selection: str,
+        on_status: StatusCallback | None = None,
+        with_summary: bool = False,
+        ui_lang: str = "ru",
+    ) -> TranscriptionResult:
+        """Прямая расшифровка публичного видео YouTube через Gemini API (fileData.fileUri)."""
+        prompt = (
+            PROMPT_TRANSCRIBE_YOUTUBE_DIRECT_SUMMARY
+            if with_summary
+            else PROMPT_TRANSCRIBE_YOUTUBE_DIRECT
+        )
+        vocab = self.get_vocabulary()
+        if vocab:
+            prompt = f"{prompt}\nУчитывай правильное написание терминов: {', '.join(vocab[:100])}."
+
+        parts: list[dict[str, Any]] = [
+            {"fileData": {"fileUri": youtube_url}},
+            {"text": prompt},
+        ]
+        return await self._call_flash_chain(
+            flash_selection,
+            parts,
+            on_status=on_status,
+            fallback_used=True,
+            ui_lang=ui_lang,
+            read_timeout_override=max(self.config.llm_timeout_seconds, 120.0),
+        )
+
     async def translate_text(
         self,
         transcript_text: str,
@@ -743,6 +873,93 @@ class GeminiHybridClient:
         )
         parts = [{"text": f"{prompt}\n\n---\n{transcript_text}"}]
         return await self._call_flash_chain(flash_selection, parts, on_status, ui_lang=ui_lang)
+
+    @staticmethod
+    def _split_text_for_polish(text: str, max_chars: int = 8000) -> list[str]:
+        cleaned = text.strip()
+        if len(cleaned) <= max_chars:
+            return [cleaned]
+        paragraphs = [p.strip() for p in cleaned.split("\n\n") if p.strip()]
+        chunks: list[str] = []
+        current: list[str] = []
+        current_len = 0
+        for para in paragraphs:
+            if len(para) > max_chars:
+                if current:
+                    chunks.append("\n\n".join(current))
+                    current = []
+                    current_len = 0
+                for start in range(0, len(para), max_chars):
+                    chunks.append(para[start : start + max_chars])
+                continue
+            added_len = len(para) + (2 if current else 0)
+            if current and current_len + added_len > max_chars:
+                chunks.append("\n\n".join(current))
+                current = [para]
+                current_len = len(para)
+            else:
+                current.append(para)
+                current_len += added_len
+        if current:
+            chunks.append("\n\n".join(current))
+        return chunks or [cleaned]
+
+    async def polish_transcript_text(
+        self,
+        raw_text: str,
+        flash_selection: str,
+        detected_lang: str | None = None,
+        on_status: StatusCallback | None = None,
+        ui_lang: str = "ru",
+    ) -> TranscriptionResult:
+        cleaned = raw_text.strip()
+        if not cleaned:
+            raise RuntimeError("Пустой текст для вычитки Flash-Lite.")
+        vocab = self.get_vocabulary()
+        prompt_lines = [PROMPT_POLISH_TRANSCRIPT]
+        if detected_lang:
+            prompt_lines.append(f"Original transcript language code: {detected_lang}.")
+        if vocab:
+            vocab_str = ", ".join(vocab[:150])
+            prompt_lines.append(
+                "Strictly verify and correct spelling of these custom vocabulary terms, "
+                "acronyms, brands, and names when they appear (including phonetic distortions): "
+                f"{vocab_str}."
+            )
+        prompt = "\n".join(prompt_lines)
+        polish_chain = await self.registry.resolve_polish_chain(flash_selection)
+        chunks = self._split_text_for_polish(cleaned)
+        polished_parts: list[str] = []
+        last_result: TranscriptionResult | None = None
+        for chunk in chunks:
+            parts = [{"text": f"{prompt}\n\n---\n{chunk}"}]
+            res = await self._call_flash_chain(
+                flash_selection,
+                parts,
+                on_status=on_status,
+                ui_lang=ui_lang,
+                chain_override=polish_chain,
+            )
+            last_result = res
+            candidate = res.text.strip()
+            orig_len = len("".join(chunk.split()))
+            cand_len = len("".join(candidate.split()))
+            if not candidate or (orig_len >= 100 and cand_len < int(orig_len * 0.45)):
+                logger.warning(
+                    "Flash-Lite proofreading output looked truncated (%d -> %d chars); keeping TinyASR chunk",
+                    orig_len,
+                    cand_len,
+                )
+                polished_parts.append(chunk)
+            else:
+                polished_parts.append(candidate)
+        final_text = "\n\n".join(polished_parts).strip() or cleaned
+        return TranscriptionResult(
+            text=final_text,
+            model_label=f"tinyasr + {last_result.model_label}" if last_result else "tinyasr",
+            fallback_used=False,
+            key_used=last_result.key_used if last_result else "local",
+        )
 
     async def detect_text_language(
         self,
